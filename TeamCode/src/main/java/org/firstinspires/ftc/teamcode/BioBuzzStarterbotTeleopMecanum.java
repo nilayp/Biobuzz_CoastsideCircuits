@@ -73,9 +73,10 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
      * in the launch() function to only run the windmill servo when the motor is spinning fast
      * enough to make a successful throw.
      */
-    public final int LAUNCHER_TARGET_VELOCITY = 1350; //2678 RPM
-    public final int LAUNCHER_MIN_VELOCITY = 1300; //2571 RPM
-
+    public final int LAUNCHER_STRAIGHT_TARGET_VELOCITY = 1400;
+    public final int LAUNCHER_STRAIGHT_MIN_VELOCITY = 1350;
+    public final int LAUNCHER_CORNER_TARGET_VELOCITY = 1450;
+    public final int LAUNCHER_CORNER_MIN_VELOCITY = 1400;
 
     /*
      * These four variables store the power we need to apply to the motors. In other cases, we may
@@ -211,6 +212,7 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
          */
         intakePower = gamepad1.right_trigger - gamepad1.left_trigger;
 
+        setLauncherSpeed();
         launch();
 
         /*
@@ -230,6 +232,7 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
          */
         telemetry.addData("Motors", "left (%.2f), right (%.2f)", leftFrontPower, rightFrontPower);
         telemetry.addData("Triggers", "left (%.2f, right (%.2f)",gamepad1.left_trigger, gamepad1.right_trigger);
+        telemetry.addData("Flywheel Speed", "%.2f", launcher.getVelocity());
     }
 
     /*
@@ -265,7 +268,7 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         rightBackDrive.setPower(rightBackPower);
     }
 
-    void launch() {
+    void setLauncherSpeed() {
         /*
          * Calling gamepad1.right_bumper returns a boolean which will be true if the bumper is
          * held down, and false if it is not. Notably, this will continue to be true for every
@@ -274,20 +277,30 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
          * holding down the right gamepad. If they are, then we want to start spinning up the launcher.
          * Otherwise, we start spinning the launcher down.
          */
-        if (gamepad1.right_bumper) {
-            launcher.setVelocity(LAUNCHER_TARGET_VELOCITY);
-        } else {
+        if (gamepad1.triangle) {
+            launcher.setVelocity(LAUNCHER_STRAIGHT_TARGET_VELOCITY);
+        }
+        else if (gamepad1.square) {
+            launcher.setVelocity(LAUNCHER_CORNER_TARGET_VELOCITY);
+        }
+        else if (gamepad1.circle){
             launcher.setVelocity(0);
         }
+    }
 
+
+    void launch() {
         /*
-         * Here we ask if the driver is currently pressing the right bumper, AND the launcher is
+         * Here we ask if the driver is currently pressing the right or left bumper, AND the launcher is
          * spinning fast enough to make a successful shot. If it is, then we will turn on the
          * windmill servo to start feeding the elements into the launcher motor. We also
          * add some power to the intake power. This can sometimes help dislodge stuck elements from
          * inside the hopper.
          */
-        if (gamepad1.right_bumper && launcher.getVelocity() > LAUNCHER_MIN_VELOCITY) {
+        if (gamepad1.right_bumper && launcher.getVelocity() > LAUNCHER_STRAIGHT_MIN_VELOCITY) {
+            windmillServo.setPower(1);
+            intakePower += 0.5;
+        } else if (gamepad1.left_bumper && launcher.getVelocity() > LAUNCHER_CORNER_MIN_VELOCITY) {
             windmillServo.setPower(1);
             intakePower += 0.5;
         } else {
