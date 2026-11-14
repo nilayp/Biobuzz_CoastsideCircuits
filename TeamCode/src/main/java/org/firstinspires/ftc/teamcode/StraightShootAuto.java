@@ -76,8 +76,8 @@ public class StraightShootAuto extends OpMode
      * in the launch() function to only run the windmill servo when the motor is spinning fast
      * enough to make a successful throw.
      */
-    public final int LAUNCHER_TARGET_VELOCITY = 1400;
-    public final int LAUNCHER_MIN_VELOCITY = 1350;
+    public final int LAUNCHER_TARGET_VELOCITY = 1275;
+    public final int LAUNCHER_MIN_VELOCITY = 1225;
 
     /*
      * Here we capture a few variables used in driving the robot. DRIVE_SPEED and ROTATE_SPEED
@@ -88,7 +88,7 @@ public class StraightShootAuto extends OpMode
      * robot. Track width is used to determine the amount of linear distance each wheel needs to
      * travel to create a specified rotation of the robot.
      */
-    final double DRIVE_SPEED = 0.5;
+    final double DRIVE_SPEED = 1;
     final double ROTATE_SPEED = 0.2;
     final double WHEEL_DIAMETER_MM = 104; // Strafer kit: 104mm GripForce mecanum wheels
     final double ENCODER_TICKS_PER_REV = 537.7;
@@ -98,7 +98,7 @@ public class StraightShootAuto extends OpMode
      * center of the left wheels to the center of the right wheels. If rotate() turns too far,
      * make this number smaller; if it doesn't turn far enough, make it bigger.
      */
-    final double TRACK_WIDTH_MM = 402;
+    final double TRACK_WIDTH_MM = 406.4;
 
 
     // Create a variable to set to the intake.
@@ -275,7 +275,7 @@ public class StraightShootAuto extends OpMode
                 }
                 break;
             case DRIVE:
-                if(drive(DRIVE_SPEED, -120, DistanceUnit.MM, 2)){
+                if(drive(DRIVE_SPEED, -300, DistanceUnit.MM, 2)){
                     autonomousState = AutonomousState.COMPLETE;
                 }
                 break;
@@ -443,6 +443,7 @@ public class StraightShootAuto extends OpMode
      */
     void setDriveTargets(double leftFront, double rightFront, double leftBack, double rightBack,
                          double speed) {
+
         leftFrontDrive.setTargetPosition((int) leftFront);
         rightFrontDrive.setTargetPosition((int) rightFront);
         leftBackDrive.setTargetPosition((int) leftBack);
