@@ -22,86 +22,211 @@
 
 package org.firstinspires.ftc.teamcode;
 
+// "Imports" tell Java which ready-made tools (from the FTC kit) this file uses.
+// You usually don't need to touch these. Android Studio adds them for you.
+import static com.qualcomm.hardware.rev.RevHubOrientationOnRobot.xyzOrientation;
 import static com.qualcomm.robotcore.hardware.DcMotor.ZeroPowerBehavior.BRAKE;
 
+import com.qualcomm.hardware.limelightvision.LLResult;
+import com.qualcomm.hardware.limelightvision.Limelight3A;
+import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.Gamepad;
+import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
+import com.qualcomm.robotcore.util.Range;
+
+import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.Orientation;
+import org.firstinspires.ftc.robotcore.external.navigation.YawPitchRollAngles;
+
+import java.util.List;
 
 /*
- * This file includes a teleop (driver-controlled) file for the goBILDA® StarterBot with Mecanum
- * Wheels for the 2026-2027 FIRST® Tech Challenge. On top of a mecanum wheel drivetrain, it uses
- * one motor driving an intake roller, two servos which pull elements out of corners, and a high-speed
- * launcher motor.
+ * =================================================================================================
+ *  BIOBUZZ TELEOP - the program the drivers use during the driver-controlled part of a match.
+ * =================================================================================================
  *
- * Likely the most niche concept we'll use in this example is closed-loop motor velocity control.
- * This control method reads the current speed as reported by the motor's encoder and applies a varying
- * amount of power to reach, and then hold a target velocity. The FTC SDK calls this control method
- * "RUN_USING_ENCODER". This contrasts to the default "RUN_WITHOUT_ENCODER" where you control the power
- * applied to the motor directly.
- * Since the dynamics of a launcher wheel system varies greatly from those of most other FTC mechanisms,
- * we will also need to adjust the "PIDF" coefficients with some that are a better fit for our application.
+ * WHAT THIS PROGRAM DOES
+ *   - Drives our mecanum-wheel robot (it can go forward, sideways, and turn).
+ *   - Runs the intake that pulls game pieces in.
+ *   - Spins up the launcher and fires game pieces.
+ *   - Uses the Limelight camera to AIM at our goal and to measure how FAR away the goal is.
+ *   - Uses the IMU (a motion sensor inside the Control Hub) to know which way the robot is facing.
+ *
+ * HOW AN FTC PROGRAM RUNS (the five parts, in order)
+ *   init()       runs ONE time when the driver presses INIT.     -> set everything up
+ *   init_loop()  runs OVER AND OVER after INIT, before START.   -> pick our alliance color
+ *   start()      runs ONE time when the driver presses START.    -> tell the camera our alliance
+ *   loop()       runs OVER AND OVER (about 50 times a second)    -> the actual driving!
+ *                until the driver presses STOP.
+ *   stop()       runs ONE time when the driver presses STOP.
+ *
+ *   Because loop() runs so fast, each trip through it is a tiny "moment": read the controller,
+ *   decide what to do, tell the motors, show info on the screen... then do it all again.
+ *
+ * CONTROLLER (gamepad 1, a PS4 controller)
+ *   Before START:
+ *     CIRCLE ............ we are RED alliance   (light bar turns red)
+ *     SQUARE ............ we are BLUE alliance  (light bar turns blue)
+ *   During the match:
+ *     Left stick ........ drive forward/back and slide sideways (strafe)
+ *     Right stick ....... turn left/right
+ *     CROSS (X), hold ... AUTO-AIM: the robot turns itself to face our goal
+ *     Right trigger ..... intake IN        Left trigger ..... intake OUT (reverse)
+ *     TRIANGLE .......... launcher AUTO speed (picks a speed based on distance to the goal)
+ *     SQUARE ............ launcher CORNER speed
+ *     CIRCLE ............ launcher OFF
+ *     Either bumper ..... FIRE (only works once the launcher is up to speed)
+ *   Light bar turns GREEN when the robot is aimed at the goal.
+ *
+ * WHERE TO CHANGE THINGS
+ *   Almost every number you might want to tune is in the "SETTINGS" section right below.
+ *   Change ONE number at a time, test it on the robot, and write down what happened.
  */
 
 @TeleOp(name = "Mec BioBuzz StarterBot Teleop", group = "StarterBot")
-//@Disabled
 public class BioBuzzStarterbotTeleopMecanum extends OpMode {
 
-    // Declare OpMode members.
+    // =============================================================================================
+    //  SETTINGS - numbers you can tune
+    //  "final" means the number can't change while the program runs. To change one, edit it here,
+    //  then rebuild and send the code to the robot again.
+    // =============================================================================================
+
+    // ---------- AUTO-AIM (hold CROSS) ----------
+    // The camera tells us how many degrees the goal is to the left or right ("Tx").
+    // We turn that into a turning speed:   turn speed = degrees off / AIM_DIVISOR
+    //   Example with 40:  10 degrees off -> 10 / 40 = 0.25 turn speed.
+    //   SMALLER divisor = turns harder (can overshoot and wobble).
+    //   BIGGER divisor  = turns gentler (can be slow).
+    final double AIM_DIVISOR = 40.0;
+
+    // If the goal is within this many degrees of center, we call it "aimed":
+    // the robot stops turning and the light bar turns green.
+    final double AIM_TOLERANCE = 5.0;
+
+    // The fastest auto-aim is ever allowed to turn. 1.0 = full speed, 0.4 = 40% speed.
+    final double AIM_MAX_POWER = 0.4;
+
+    // ---------- LAUNCHER SPEEDS ----------
+    // Launcher speeds are measured in "ticks per second". The motor has a sensor (an "encoder")
+    // that counts 28 ticks every time the motor shaft goes around once.
+    //   So 1275 ticks/sec = about 45 spins per second.
+    final double LAUNCHER_STRAIGHT_VELOCITY = 1275;  // tuned this season for the straight shot
+    final double LAUNCHER_CORNER_VELOCITY = 1350;    // tuned this season for the corner shot
+
+    // The launcher counts as "READY" when it's spinning within this many ticks/sec of the speed
+    // we asked for. Firing before it's ready makes shots fall short.
+    final double LAUNCHER_READY_MARGIN = 50;
+
+    // ---------- SHOOTER TABLE (used by TRIANGLE) ----------
+    // Farther shots need a faster launcher. This table says what speed to use at each distance.
+    // Each row means: "if the goal is UP TO this many cm away, use this speed."
+    // The computer checks the rows from top to bottom and uses the FIRST row that fits.
+    //   Example: goal is 85 cm away -> not up to 60, 70, or 80 -> up to 90? YES -> use that speed.
+    // If the goal is farther than every row, it uses the last row's speed.
+    //
+    // RULES: keep the rows in order from closest to farthest, and keep the commas!
+    //
+    // TODO - TUNE THIS: every speed is 1275 for now, so TRIANGLE works like our straight shot.
+    // To tune: park the robot so "Goal distance" on the screen is in the middle of a row's range,
+    // find the speed that scores every time, and type it into that row.
+    // The "TRIANGLE would use" line on the screen shows which speed the table is picking.
+    final double[][] SHOOTER_TABLE = {
+            // up to cm,  speed
+            {  60,        1275 },   // closer than 60 cm
+            {  70,        1275 },   // 60 - 70 cm
+            {  80,        1275 },   // 70 - 80 cm
+            {  90,        1275 },   // 80 - 90 cm
+            { 100,        1275 },   // 90 - 100 cm
+            { 110,        1275 },   // 100 - 110 cm
+            { 120,        1275 },   // 110 - 120 cm
+            { 130,        1275 },   // 120 - 130 cm
+            { 140,        1275 },   // 130 - 140 cm
+            { 150,        1275 },   // 140 cm and farther
+    };
+
+    // ---------- LIMELIGHT CAMERA POSITION ----------
+    // We MEASURED these on the robot. They must match "LL Up" and "LL Pitch" in the Limelight's
+    // web page (the web page uses meters; here we use centimeters).
+    final double CAMERA_TILT_DEG = 52.0;    // the camera is tilted UP 52 degrees
+    final double CAMERA_HEIGHT_CM = 33.8;   // floor to the middle of the camera lens
+
+    // Floor to the MIDDLE of the AprilTags under the goal. We measured it on the field.
+    final double TAG_HEIGHT_CM = 126.0;
+
+    // ---------- CONTROL HUB MOUNTING (for the IMU) ----------
+    // The IMU needs to know how the Control Hub is mounted, or it gets confused about which way
+    // is "turning". Our hub sits on a SLOPED plate: the logo faces up and toward the front,
+    // and the USB ports point toward the back.
+    // We describe that as turns from "lying flat, logo up, USB ports facing forward":
+    //   HUB_SPIN_DEG = 180 -> spin it around so the USB ports face the back
+    //   HUB_TILT_DEG = -32 -> tip the front edge down 32 degrees
+    // (We measured 36 degrees, but -32 gave better readings on 12/7.)
+    // HOW TO CHECK: put the robot on a flat floor. Pitch and roll on the screen should be near 0.
+    // If pitch reads about 70 instead, flip the sign of HUB_TILT_DEG.
+    final double HUB_TILT_DEG = -32.0;
+    final double HUB_ROLL_DEG = 0.0;
+    final double HUB_SPIN_DEG = 180.0;
+
+    // =============================================================================================
+    //  HARDWARE - the motors, servos and sensors on the robot
+    //  These are like name tags. They start empty (null) and get connected to the real hardware
+    //  in init().
+    // =============================================================================================
     private DcMotor leftFrontDrive = null;
     private DcMotor leftBackDrive = null;
     private DcMotor rightFrontDrive = null;
     private DcMotor rightBackDrive = null;
-    private DcMotorEx launcher = null;
+    private DcMotorEx launcher = null;     // "Ex" = a motor that can hold an exact speed
     private DcMotor intake = null;
-    private CRServo leftIntakeServo = null;
+    private CRServo leftIntakeServo = null;   // "CR" = Continuous Rotation: spins like a wheel
     private CRServo rightIntakeServo = null;
-    private CRServo windmillServo = null;
+    private CRServo windmillServo = null;     // feeds game pieces into the launcher
+    private IMU imu = null;                   // motion sensor inside the Control Hub
+    private Limelight3A limelight = null;     // the camera
 
+    // =============================================================================================
+    //  MEMORY - variables the program uses to remember things from one loop to the next
+    // =============================================================================================
 
-    /*
-     * These two variables are used to control the velocity of the launcher motor.
-     * They are both in encoder ticks per second. The motors we use in the FIRST Tech Challenge
-     * have encoders with a resolution of 28 ticks per revolution. We can convert this to RPM
-     * by dividing the value by 28, to get to revolutions per second, before multiplying by 60
-     * to get revolutions per minute.
-     * We pass the target velocity variable to our motor to set the goal. We use the min velocity
-     * in the launch() function to only run the windmill servo when the motor is spinning fast
-     * enough to make a successful throw.
-     */
-    public final int LAUNCHER_STRAIGHT_TARGET_VELOCITY = 1275;
-    public final int LAUNCHER_STRAIGHT_MIN_VELOCITY = 1225;
-    public final int LAUNCHER_CORNER_TARGET_VELOCITY = 1450;
-    public final int LAUNCHER_CORNER_MIN_VELOCITY = 1400;
+    // Which alliance we're on. Chosen before START with CIRCLE (red) or SQUARE (blue).
+    private boolean isRedAlliance = true;
 
-    /*
-     * These four variables store the power we need to apply to the motors. In other cases, we may
-     * choose to declare these variables inside the mecanumDrive() function, instead we declare them
-     * here so that we can access them in our main loop for telemetry.
-     */
-    double leftFrontPower;
-    double rightFrontPower;
-    double leftBackPower;
-    double rightBackPower;
+    // The speed we've asked the launcher to spin at. 0 = launcher off.
+    private double launcherTargetVelocity = 0;
 
-    // Create a variable to set to the intake.
-    double intakePower;
+    // The newest information from the camera. "null" means the camera can't see our tag.
+    private LLResult cameraResult = null;
 
-    /*
-     * Code to run ONCE when the driver hits INIT
-     */
+    // What color the controller light bar is showing right now ("" = nothing yet).
+    // We remember it so we only send a new color when it actually changes.
+    private String lightBarColor = "";
+
+    // How hard each wheel and the intake are being driven right now (-1 to 1).
+    // We keep these up here so we can show them on the Driver Station screen.
+    private double leftFrontPower;
+    private double rightFrontPower;
+    private double leftBackPower;
+    private double rightBackPower;
+    private double intakePower;
+
+    // =============================================================================================
+    //  init() - runs ONE time when the driver presses INIT
+    // =============================================================================================
     @Override
     public void init() {
 
-        /*
-         * Initialize the hardware variables. Note that the strings used here as parameters
-         * to 'get' must correspond to the names assigned during the robot configuration
-         * step.
-         */
+        // ---- Connect each name tag to the real hardware ----
+        // The names in quotes MUST match the names in the robot configuration on the
+        // Driver Station EXACTLY (same spelling, same capital letters). If they don't match,
+        // the program crashes with "unable to find a hardware device with name ...".
         leftFrontDrive = hardwareMap.get(DcMotor.class, "frontleft");
         rightFrontDrive = hardwareMap.get(DcMotor.class, "frontright");
         leftBackDrive = hardwareMap.get(DcMotor.class, "backleft");
@@ -112,200 +237,443 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         leftIntakeServo = hardwareMap.get(CRServo.class, "frontintakeleft");
         rightIntakeServo = hardwareMap.get(CRServo.class, "frontintakeright");
 
-        /*
-         * To drive forward, most robots need the motor on one side to be reversed,
-         * because the axles point in opposite directions. Pushing the left stick forward
-         * MUST make robot go forward. So adjust these two lines based on your first test drive.
-         * Note: The settings here assume direct drive on left and right wheels. Gear
-         * Reduction or 90 Deg drives may require direction flips
-         */
+        // ---- Make the wheels spin the right way ----
+        // The motors on the left and right sides face opposite directions, so one side has to
+        // be "reversed" or the robot would spin in a circle instead of driving forward.
+        // TEST: push the left stick forward. If the robot doesn't go forward, swap these.
         leftFrontDrive.setDirection(DcMotor.Direction.REVERSE);
         rightFrontDrive.setDirection(DcMotor.Direction.FORWARD);
         leftBackDrive.setDirection(DcMotor.Direction.REVERSE);
         rightBackDrive.setDirection(DcMotor.Direction.FORWARD);
 
-        /*
-         * Setting zeroPowerBehavior to BRAKE enables a "brake mode". This causes the motor to
-         * slow down much faster when it is coasting. This creates a much more controllable
-         * drivetrain. As the robot stops much quicker.
-         */
+        // ---- Brakes ----
+        // BRAKE makes the motors stop quickly when the driver lets go of the stick,
+        // instead of coasting. That makes the robot much easier to control.
         leftFrontDrive.setZeroPowerBehavior(BRAKE);
         rightFrontDrive.setZeroPowerBehavior(BRAKE);
         leftBackDrive.setZeroPowerBehavior(BRAKE);
         rightBackDrive.setZeroPowerBehavior(BRAKE);
         intake.setZeroPowerBehavior(BRAKE);
 
-        /*
-         * Here we set our launcher to the RUN_USING_ENCODER runmode.
-         * If you notice that you have no control over the velocity of the motor, it just jumps
-         * right to a number much higher than your set point, make sure that your encoders are plugged
-         * into the port right beside the motor itself. And that the motors polarity is consistent
-         * through any wiring.
-         */
-
+        // ---- Launcher: hold an exact speed ----
+        // RUN_USING_ENCODER means: "keep checking the speed sensor and adjust the power to stay
+        // at the speed we asked for." Without this, the launcher would slow down every time a
+        // game piece goes through it, and shots would be inconsistent.
+        // The PIDF numbers tell the motor HOW to adjust (how hard to push when it's too slow).
+        // These numbers work well for flywheels. Don't change them unless a mentor helps.
+        // If the launcher jumps to full speed and ignores the speed we set, check that the
+        // encoder cable is plugged into the port right next to the launcher motor's power cable.
         launcher.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
-
         launcher.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, new PIDFCoefficients(40, 0, 0, 12.5));
 
-        /*
-         * set Feeders to an initial value to initialize the servo controller
-         */
+        // ---- Servos ----
+        // Start all the servos stopped.
         leftIntakeServo.setPower(0);
         rightIntakeServo.setPower(0);
         windmillServo.setPower(0);
 
-        /*
-         * Much like our drivetrain motors, we set the right intake servo to reverse so that both
-         * servos work to pull elements into the intake.
-         */
+        // The two intake servos face each other, so one has to spin backward for both to pull
+        // game pieces IN. Same idea as the drive motors above.
         rightIntakeServo.setDirection(DcMotorSimple.Direction.REVERSE);
         windmillServo.setDirection(DcMotorSimple.Direction.REVERSE);
 
-        /*
-         * Tell the driver that initialization is complete.
-         */
+        // ---- IMU (motion sensor) ----
+        // Tell the IMU how the Control Hub is mounted (see HUB_TILT_DEG etc. in SETTINGS),
+        // then set "which way we're facing right now" to 0 degrees.
+        imu = hardwareMap.get(IMU.class, "imu");
+        Orientation hubMounting = xyzOrientation(HUB_TILT_DEG, HUB_ROLL_DEG, HUB_SPIN_DEG);
+        imu.initialize(new IMU.Parameters(new RevHubOrientationOnRobot(hubMounting)));
+        imu.resetYaw();
+
+        // ---- Limelight camera ----
+        // Look for the camera named "limelight". The Driver Station sometimes names it
+        // "Ethernet Device" instead, so if we can't find "limelight", we use any Limelight
+        // that's plugged in. If there's NO Limelight at all, stop with a helpful message.
+        limelight = hardwareMap.tryGet(Limelight3A.class, "limelight");
+        if (limelight == null) {
+            List<Limelight3A> allLimelights = hardwareMap.getAll(Limelight3A.class);
+            if (allLimelights.isEmpty()) {
+                throw new IllegalStateException(
+                        "No Limelight in the robot configuration. On the Driver Station: Configure Robot, "
+                        + "Edit, Scan, make sure 'Ethernet Device' is listed, then Save and restart.");
+            }
+            limelight = allLimelights.get(0);
+        }
+        limelight.start();   // start the camera so it begins looking for tags
+
         telemetry.addData("Status", "Initialized");
     }
 
-    /*
-     * Code to run REPEATEDLY after the driver hits INIT, but before they hit START
-     */
+    // =============================================================================================
+    //  init_loop() - runs OVER AND OVER after INIT, until the driver presses START
+    //  This is where the driver picks our alliance color.
+    // =============================================================================================
     @Override
     public void init_loop() {
+        if (gamepad1.circle) {
+            isRedAlliance = true;
+        } else if (gamepad1.square) {
+            isRedAlliance = false;
+        }
+
+        // Light the controller's light bar in our alliance color so the driver can double-check.
+        setLightBar(isRedAlliance ? "red" : "blue");
+
+        telemetry.addData("Press CIRCLE", "for RED");
+        telemetry.addData("Press SQUARE", "for BLUE");
+        telemetry.addData("Selected Alliance", isRedAlliance ? "RED (camera pipeline 0)" : "BLUE (camera pipeline 1)");
     }
 
-    /*
-     * Code to run ONCE when the driver hits START
-     */
+    // =============================================================================================
+    //  start() - runs ONE time when the driver presses START
+    // =============================================================================================
     @Override
     public void start() {
+        // The Limelight has different "pipelines" (settings) saved in its web page.
+        // Pipeline 0 only looks for the RED goal's tags, pipeline 1 only for the BLUE goal's tags.
+        // Which tag numbers each pipeline looks for is set in the Limelight web page, not here.
+        if (isRedAlliance) {
+            limelight.pipelineSwitch(0);
+        } else {
+            limelight.pipelineSwitch(1);
+        }
     }
 
-    /*
-     * Code to run REPEATEDLY after the driver hits START but before they hit STOP
-     */
+    // =============================================================================================
+    //  loop() - runs OVER AND OVER (about 50 times a second) until the driver presses STOP
+    //  Each trip through here does these steps in order. Each step is its own method (a named
+    //  block of code) further down in this file, so you can find and read each one by itself.
+    // =============================================================================================
     @Override
     public void loop() {
-        /*
-         * Here we call a function called mecanumDrive. The mecanumDrive function takes the input from
-         * the joysticks, and applies power to the drive motors to move the robot as requested
-         * by the driver. Moving the left joystick forwards/back moves all motors forwards/back,
-         * moving the right joystick left/right rotates the robot clockwise or counterclockwise,
-         * and moving the left joystick left moves the motors in the right way to create a sideways
-         * "strafe" movement. Combinations of these inputs can be used to create more complex maneuvers.
-         * Note, moving the joystick forward on most gamepads results in a negative signal, so
-         * we invert it before passing it to the function.
-         */
-        mecanumDrive(-gamepad1.left_stick_y, gamepad1.left_stick_x, gamepad1.right_stick_x);
+        // STEP 1: Get the newest picture info from the camera. We do this ONCE per loop, so every
+        // step below uses the same information.
+        readCamera();
 
-        /*
-         * Set the intake power variable to equal the right trigger, minus the left trigger.
-         * Each trigger outputs a signal from 0-1, with 0 as fully released, and 1 fully depressed.
-         * This gives us proportional control of the intake speed. The speed increases as we pull
-         * the right trigger further. It's occasionally helpful to be able to reverse the intake,
-         * so we also factor in the left trigger. If the left trigger is fully depressed,
-         * the intakePower variable will be -1. If the right trigger is fully depressed, the variable
-         * will be 1. If the driver pulls both triggers, the intake will remain off.
-         * We use this technique (creating a variable, and setting it to our control inputs) to
-         * allow us to avoid setting the same motors/servos power more than once per loop. That can
-         * create erratic behavior.
-         */
+        // STEP 2: Drive the robot (with auto-aim if CROSS is held).
+        drive();
+
+        // STEP 3: Light bar green if we're aimed, alliance color if not.
+        updateLightBar();
+
+        // STEP 4: Launcher. Pick a speed from the buttons, then fire if a bumper is pressed.
+        // The intake starts from the triggers, but firing can change it, so we decide the
+        // intake power first and only send it to the motors AFTER firing has had its say.
         intakePower = gamepad1.right_trigger - gamepad1.left_trigger;
-
         setLauncherSpeed();
-        launch();
+        fireIfReady();
 
-        /*
-         * Here we set our intake motor and servos to their intake power. The order of operations
-         * here is important though. The gamepad triggers define the starting point for the intake
-         * power variable in each loop of our code, but inside our launch function we also sometimes
-         * change the intake power. So we need to give our launch function a chance to modify the
-         * variable before we write it to our motor and servos.
-         */
+        // STEP 5: Send the final intake power to the intake motor and servos.
+        runIntake();
 
-        intake.setPower(intakePower);
-        leftIntakeServo.setPower(intakePower);
-        rightIntakeServo.setPower(intakePower);
-
-        /*
-         * Show motor powers on the Driver Station via telemetry.
-         */
-        telemetry.addData("Motors", "left (%.2f), right (%.2f)", leftFrontPower, rightFrontPower);
-        telemetry.addData("Triggers", "left (%.2f, right (%.2f)",gamepad1.left_trigger, gamepad1.right_trigger);
-        telemetry.addData("Flywheel Speed", "%.2f", launcher.getVelocity());
+        // STEP 6: Show information on the Driver Station screen.
+        showTelemetry();
     }
 
-    /*
-     * Code to run ONCE after the driver hits STOP
-     */
+    // =============================================================================================
+    //  stop() - runs ONE time when the driver presses STOP
+    //  The FTC system turns off all motors for us, so we don't need anything here.
+    // =============================================================================================
     @Override
     public void stop() {
     }
 
+    // =============================================================================================
+    //  DRIVING
+    // =============================================================================================
+
+    /*
+     * Reads the joysticks and drives the robot.
+     * If the driver is holding CROSS and the camera can see our goal, the camera takes over
+     * TURNING (the driver can still drive forward/back and sideways with the left stick).
+     */
+    void drive() {
+        // Pushing a joystick UP gives a NEGATIVE number (that's just how gamepads work),
+        // so we put a minus sign in front to make "up" mean "forward".
+        double forward = -gamepad1.left_stick_y;
+        double strafe = gamepad1.left_stick_x;
+        double rotate = gamepad1.right_stick_x;
+
+        if (gamepad1.cross && canSeeGoal()) {
+            rotate = autoAimTurnPower();
+        }
+
+        mecanumDrive(forward, strafe, rotate);
+    }
+
+    /*
+     * Mecanum wheels have little rollers at an angle. By spinning each wheel a different
+     * amount, the robot can go forward, slide sideways, turn, or all three at once.
+     * These four lines mix "forward", "strafe" and "rotate" into a power for each wheel.
+     */
     void mecanumDrive(double forward, double strafe, double rotate) {
         leftFrontPower = forward + strafe + rotate;
         rightFrontPower = forward - strafe - rotate;
         leftBackPower = forward - strafe + rotate;
         rightBackPower = forward + strafe - rotate;
 
-        double max = Math.max(Math.abs(leftFrontPower), Math.abs(rightFrontPower));
-        max = Math.max(max, Math.abs(leftBackPower));
-        max = Math.max(max, Math.abs(rightBackPower));
+        // A motor's power can only go from -1 to 1. If mixing made any wheel bigger than 1,
+        // shrink ALL the wheels by the same amount, so the robot still moves in the right direction.
+        double biggest = Math.max(Math.abs(leftFrontPower), Math.abs(rightFrontPower));
+        biggest = Math.max(biggest, Math.abs(leftBackPower));
+        biggest = Math.max(biggest, Math.abs(rightBackPower));
 
-        if (max > 1.0) {
-            leftFrontPower /= max;
-            rightFrontPower /= max;
-            leftBackPower /= max;
-            rightBackPower /= max;
+        if (biggest > 1.0) {
+            leftFrontPower /= biggest;
+            rightFrontPower /= biggest;
+            leftBackPower /= biggest;
+            rightBackPower /= biggest;
         }
 
-        /*
-         * Send calculated power to wheels
-         */
         leftFrontDrive.setPower(leftFrontPower);
         rightFrontDrive.setPower(rightFrontPower);
         leftBackDrive.setPower(leftBackPower);
         rightBackDrive.setPower(rightBackPower);
     }
 
-    void setLauncherSpeed() {
-        /*
-         * Calling gamepad1.right_bumper returns a boolean which will be true if the bumper is
-         * held down, and false if it is not. Notably, this will continue to be true for every
-         * cycle of our code that the driver holds down that bumper.
-         * The first step of our launch() function is checking to see if the user is currently
-         * holding down the right gamepad. If they are, then we want to start spinning up the launcher.
-         * Otherwise, we start spinning the launcher down.
-         */
-        if (gamepad1.triangle) {
-            launcher.setVelocity(LAUNCHER_STRAIGHT_TARGET_VELOCITY);
+    // =============================================================================================
+    //  AUTO-AIM
+    // =============================================================================================
+
+    /*
+     * Turns "how many degrees off target" into a turn power.
+     * Positive = turn right, negative = turn left.
+     * If the goal is to the RIGHT (Tx is positive), we turn RIGHT, so the signs match.
+     */
+    double autoAimTurnPower() {
+        double degreesOff = getTx();
+
+        // Close enough? Stop turning. This stops the robot from wobbling back and forth.
+        if (isAimed()) {
+            return 0.0;
         }
-        else if (gamepad1.square) {
-            launcher.setVelocity(LAUNCHER_CORNER_TARGET_VELOCITY);
-        }
-        else if (gamepad1.circle){
-            while (launcher.getVelocity() > 125)
-                launcher.setVelocity(-10);
+
+        double power = degreesOff / AIM_DIVISOR;
+
+        // Never turn faster than AIM_MAX_POWER (in either direction), even when far off target.
+        return Range.clip(power, -AIM_MAX_POWER, AIM_MAX_POWER);
+    }
+
+    // True if the camera sees our goal AND it's within AIM_TOLERANCE degrees of center.
+    boolean isAimed() {
+        return canSeeGoal() && Math.abs(getTx()) < AIM_TOLERANCE;
+    }
+
+    // The light bar shows GREEN when we're aimed at the goal, or our alliance color if not.
+    void updateLightBar() {
+        if (isAimed()) {
+            setLightBar("green");
+        } else if (isRedAlliance) {
+            setLightBar("red");
+        } else {
+            setLightBar("blue");
         }
     }
 
+    /*
+     * Changes the PS4 controller's light bar to "red", "green" or "blue".
+     * We only send the color when it's DIFFERENT from what's already showing. Sending it
+     * 50 times a second would flood the controller with messages.
+     * setLedColor's three numbers are (red, green, blue), each from 0 to 1.
+     */
+    void setLightBar(String color) {
+        if (color.equals(lightBarColor)) {
+            return;   // already showing this color, nothing to do
+        }
+        if (color.equals("green")) {
+            gamepad1.setLedColor(0, 1, 0, Gamepad.LED_DURATION_CONTINUOUS);
+        } else if (color.equals("red")) {
+            gamepad1.setLedColor(1, 0, 0, Gamepad.LED_DURATION_CONTINUOUS);
+        } else {
+            gamepad1.setLedColor(0, 0, 1, Gamepad.LED_DURATION_CONTINUOUS);
+        }
+        lightBarColor = color;
+    }
 
-    void launch() {
-        /*
-         * Here we ask if the driver is currently pressing the right or left bumper, AND the launcher is
-         * spinning fast enough to make a successful shot. If it is, then we will turn on the
-         * windmill servo to start feeding the elements into the launcher motor. We also
-         * add some power to the intake power. This can sometimes help dislodge stuck elements from
-         * inside the hopper.
-         */
-        if (gamepad1.right_bumper && launcher.getVelocity() > LAUNCHER_STRAIGHT_MIN_VELOCITY) {
+    // =============================================================================================
+    //  LIMELIGHT CAMERA
+    //  The AprilTags (black-and-white square codes) are stuck UNDER the goal, facing down at the
+    //  floor. That's why our camera is tilted up 52 degrees.
+    // =============================================================================================
+
+    // Ask the camera for its newest result. If it can't see a valid tag, remember "nothing" (null).
+    void readCamera() {
+        LLResult result = limelight.getLatestResult();
+        if (result != null && result.isValid()) {
+            cameraResult = result;
+        } else {
+            cameraResult = null;
+        }
+    }
+
+    // True if the camera can see our goal's tag right now.
+    boolean canSeeGoal() {
+        return cameraResult != null;
+    }
+
+    // Tx: how many degrees the goal is LEFT (negative) or RIGHT (positive) of the camera's center.
+    // Only call this after checking canSeeGoal().
+    double getTx() {
+        return cameraResult.getTx();
+    }
+
+    // Ty: how many degrees the goal is ABOVE (positive) or BELOW (negative) the camera's center.
+    // Only call this after checking canSeeGoal().
+    double getTy() {
+        return cameraResult.getTy();
+    }
+
+    /*
+     * How far away the goal is, along the floor, in centimeters (measured from the camera).
+     * Only call this after checking canSeeGoal().
+     *
+     * It's a right-triangle problem! (Picture it from the side.)
+     *
+     *                          * tag
+     *                         /|
+     *                        / |
+     *                       /  |  height difference = TAG_HEIGHT_CM - CAMERA_HEIGHT_CM
+     *                      /   |
+     *      camera lens -> *----+
+     *                     distance along the floor  <- what we want
+     *
+     *   The angle UP from the camera to the tag = how much the camera is tilted + Ty.
+     *   In a right triangle:  tan(angle) = opposite / adjacent = height difference / distance
+     *   Flip that around:     distance = height difference / tan(angle)
+     *
+     * Math.tan() needs the angle in "radians" (another way to measure angles),
+     * so Math.toRadians() converts our degrees first.
+     */
+    double getDistanceToGoalCm() {
+        double heightDifference = TAG_HEIGHT_CM - CAMERA_HEIGHT_CM;
+        double angleUpToTag = CAMERA_TILT_DEG + getTy();
+        return heightDifference / Math.tan(Math.toRadians(angleUpToTag));
+    }
+
+    // =============================================================================================
+    //  LAUNCHER
+    // =============================================================================================
+
+    /*
+     * Picks the launcher's speed from the buttons. The launcher KEEPS the last speed picked
+     * until the driver picks another one.
+     *
+     * IMPORTANT: never put a "while" loop in here (or anywhere in loop()). A while loop freezes
+     * the whole program until it finishes. The drive motors keep their last power, so the robot
+     * could keep driving and the driver can't stop it!
+     */
+    void setLauncherSpeed() {
+        if (gamepad1.triangle) {
+            // AUTO speed: if we can see the goal, look up the speed for this distance.
+            // If we can't see it, use our normal straight-shot speed.
+            if (canSeeGoal()) {
+                launcherTargetVelocity = speedForDistance(getDistanceToGoalCm());
+            } else {
+                launcherTargetVelocity = LAUNCHER_STRAIGHT_VELOCITY;
+            }
+        } else if (gamepad1.square) {
+            launcherTargetVelocity = LAUNCHER_CORNER_VELOCITY;
+        } else if (gamepad1.circle) {
+            launcherTargetVelocity = 0;   // off
+        }
+
+        launcher.setVelocity(launcherTargetVelocity);
+    }
+
+    /*
+     * Looks up the right launcher speed for a distance, using SHOOTER_TABLE (in SETTINGS).
+     * It checks each row from top to bottom and returns the speed from the FIRST row whose
+     * "up to" distance is at least as far as our distance.
+     */
+    double speedForDistance(double distanceCm) {
+        for (double[] row : SHOOTER_TABLE) {
+            double upToCm = row[0];   // first number in the row
+            double speed = row[1];    // second number in the row
+            if (distanceCm <= upToCm) {
+                return speed;
+            }
+        }
+        // Farther than every row: use the LAST row's speed.
+        return SHOOTER_TABLE[SHOOTER_TABLE.length - 1][1];
+    }
+
+    // True when the launcher is ON and spinning close enough to its target speed to shoot well.
+    boolean launcherReady() {
+        return launcherTargetVelocity > 0
+                && launcher.getVelocity() >= launcherTargetVelocity - LAUNCHER_READY_MARGIN;
+    }
+
+    /*
+     * FIRE: if the driver presses either bumper AND the launcher is up to speed, spin the
+     * windmill servo to push game pieces into the launcher.
+     * While firing, we also run the intake forward (at least half speed) to push the next
+     * game piece along, even if the driver was holding reverse, because pieces can't feed
+     * into the launcher while the intake spits them out.
+     */
+    void fireIfReady() {
+        boolean fireButtonPressed = gamepad1.right_bumper || gamepad1.left_bumper;
+
+        if (fireButtonPressed && launcherReady()) {
             windmillServo.setPower(1);
-            intakePower += 0.5;
-        } else if (gamepad1.left_bumper && launcher.getVelocity() > LAUNCHER_CORNER_MIN_VELOCITY) {
-            windmillServo.setPower(1);
-            intakePower += 0.5;
+            intakePower = Math.max(intakePower, 0.0) + 0.5;
         } else {
             windmillServo.setPower(0);
         }
+    }
+
+    // =============================================================================================
+    //  INTAKE
+    // =============================================================================================
+
+    /*
+     * Sends intakePower to the intake motor and both intake servos.
+     * Right trigger = in, left trigger = out. Pulling a trigger farther = faster.
+     * Power has to stay between -1 and 1, so Range.clip() trims anything outside that range
+     * (firing can add 0.5, which could push it above 1).
+     */
+    void runIntake() {
+        intakePower = Range.clip(intakePower, -1.0, 1.0);
+        intake.setPower(intakePower);
+        leftIntakeServo.setPower(intakePower);
+        rightIntakeServo.setPower(intakePower);
+    }
+
+    // =============================================================================================
+    //  DRIVER STATION SCREEN ("telemetry")
+    //  Each telemetry.addData() line shows up as one line on the Driver Station.
+    //  "%.0f" means "show this number with 0 decimal places", "%.1f" means 1 decimal place.
+    // =============================================================================================
+    void showTelemetry() {
+        telemetry.addData("Motors", "left (%.2f), right (%.2f)", leftFrontPower, rightFrontPower);
+        telemetry.addData("Triggers", "left (%.2f), right (%.2f)", gamepad1.left_trigger, gamepad1.right_trigger);
+
+        // Launcher: the speed we asked for, the speed it's really spinning, and READY when close.
+        telemetry.addData("Launcher", "target %.0f, actual %.0f%s", launcherTargetVelocity,
+                launcher.getVelocity(), launcherReady() ? " - READY" : "");
+
+        if (canSeeGoal()) {
+            double distanceCm = getDistanceToGoalCm();
+
+            // What speed TRIANGLE would pick right now (without spinning up the launcher).
+            telemetry.addData("TRIANGLE would use", "%.0f (from table, %.0f cm)",
+                    speedForDistance(distanceCm), distanceCm);
+            telemetry.addData("Target", "Tx %.1f, Ty %.1f deg%s",
+                    getTx(), getTy(), isAimed() ? " - AIMED" : "");
+            telemetry.addData("Goal distance", "%.0f cm (%.1f in)", distanceCm, distanceCm / 2.54);
+        } else {
+            telemetry.addData("TRIANGLE would use", "%.0f (no tag - straight speed)", LAUNCHER_STRAIGHT_VELOCITY);
+            telemetry.addData("Target", "not visible");
+            telemetry.addData("Goal distance", "not visible");
+        }
+
+        telemetry.addData("Auto-aim (hold X)", gamepad1.cross ? "ON" : "off");
+
+        // IMU: yaw = which way we're facing (0 = the way we faced at INIT, turning LEFT goes UP).
+        // Pitch = nose up/down, roll = tipped sideways. On a flat floor both should be near 0.
+        YawPitchRollAngles angles = imu.getRobotYawPitchRollAngles();
+        telemetry.addData("IMU", "yaw %.1f, pitch %.1f, roll %.1f",
+                angles.getYaw(AngleUnit.DEGREES),
+                angles.getPitch(AngleUnit.DEGREES),
+                angles.getRoll(AngleUnit.DEGREES));
     }
 }

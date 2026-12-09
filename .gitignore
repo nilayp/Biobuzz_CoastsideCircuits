@@ -79,3 +79,9 @@ lint/generated/
 lint/outputs/
 lint/tmp/
 # lint/reports/
+# Gradle cache folders accidentally created in the project root
+/android/
+/caches/
+/daemon/
+/native/
+/wrapper/
