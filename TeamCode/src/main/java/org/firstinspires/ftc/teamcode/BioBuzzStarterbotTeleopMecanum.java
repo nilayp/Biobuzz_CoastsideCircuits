@@ -317,6 +317,7 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         }
 
         // Light the controller's light bar in our alliance color so the driver can double-check.
+        // "isRedAlliance ? A : B" is a shortcut for: if isRedAlliance is true use A, otherwise use B.
         setLightBar(isRedAlliance ? "red" : "blue");
 
         telemetry.addData("Press CIRCLE", "for RED");
