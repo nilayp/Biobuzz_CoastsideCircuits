@@ -79,9 +79,11 @@ import java.util.List;
  *     Right stick ....... turn left/right
  *     CROSS (X), hold ... AUTO-AIM: the robot turns itself to face our goal
  *     Right trigger ..... intake IN        Left trigger ..... intake OUT (reverse)
- *     TRIANGLE .......... launcher AUTO speed (picks a speed based on distance to the goal)
- *     SQUARE ............ launcher CORNER speed
- *     CIRCLE ............ launcher OFF
+ *     TRIANGLE .......... STRAIGHT shot: launcher AUTO speed (picks a speed based on distance)
+ *     SQUARE ............ CORNER shot: AUTO speed + a little extra, and auto-aim turns a bit
+ *                         farther (right for RED, left for BLUE). Stays in corner mode until
+ *                         you press TRIANGLE or CIRCLE.
+ *     CIRCLE ............ launcher OFF (and back to straight-shot aiming)
  *     Either bumper ..... FIRE (only works once the launcher is up to speed)
  *   Light bar turns GREEN when the robot is aimed at the goal.
  *
@@ -114,12 +116,29 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     // The fastest auto-aim is ever allowed to turn. 1.0 = full speed, 0.4 = 40% speed.
     final double AIM_MAX_POWER = 0.4;
 
+    // ---------- CORNER SHOT (press SQUARE) ----------
+    // From the corner, the shot needs the robot turned a little MORE than "pointing right at
+    // the tag". So in corner mode, auto-aim stops this many degrees PAST the tag:
+    //   RED alliance  -> turns this many degrees farther RIGHT
+    //   BLUE alliance -> turns this many degrees farther LEFT (the field is a mirror image)
+    // TUNE IT: shots from the corner miss to the LEFT on red -> make this number BIGGER.
+    //          Shots miss to the RIGHT on red -> make it SMALLER.
+    // If BLUE needs to turn the SAME way as red instead of the opposite way, tell a mentor.
+    // (Keep this number about the same size as AIM_TOLERANCE or bigger, or you won't see much
+    //  difference: the robot already stops anywhere within AIM_TOLERANCE of its target.)
+    final double CORNER_AIM_OFFSET_DEG = 5.0;
+
+    // Corner shots also need the launcher a little faster than a straight shot from the
+    // same distance. SQUARE uses the SHOOTER_TABLE speed PLUS this much.
+    final double CORNER_SPEED_BONUS = 50;
+
     // ---------- LAUNCHER SPEEDS ----------
     // Launcher speeds are measured in "ticks per second". The motor has a sensor (an "encoder")
     // that counts 28 ticks every time the motor shaft goes around once.
     //   So 1275 ticks/sec = about 45 spins per second.
     final double LAUNCHER_STRAIGHT_VELOCITY = 1275;  // tuned this season for the straight shot
     final double LAUNCHER_CORNER_VELOCITY = 1350;    // tuned this season for the corner shot
+                                                     // (SQUARE uses this only if it can't see the tag)
 
     // The launcher counts as "READY" when it's spinning within this many ticks/sec of the speed
     // we asked for. Firing before it's ready makes shots fall short.
@@ -140,16 +159,12 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     // The "TRIANGLE would use" line on the screen shows which speed the table is picking.
     final double[][] SHOOTER_TABLE = {
             // up to cm,  speed
-            {  60,        1275 },   // closer than 60 cm
-            {  70,        1275 },   // 60 - 70 cm
-            {  80,        1275 },   // 70 - 80 cm
-            {  90,        1275 },   // 80 - 90 cm
-            { 100,        1275 },   // 90 - 100 cm
-            { 110,        1275 },   // 100 - 110 cm
-            { 120,        1275 },   // 110 - 120 cm
-            { 130,        1275 },   // 120 - 130 cm
-            { 140,        1275 },   // 130 - 140 cm
-            { 150,        1275 },   // 140 cm and farther
+            {  60,        1200 },   // closer than 60 cm
+            {  70,        1250 },   // 60 - 70 cm
+            {  80,        1300 },   // 70 - 80 cm
+            {  90,        1350 },   // 80 - 90 cm
+            {  100,        1350 },   // 90 - 100 cm
+            {  110,        1350 },   // 100 - 110 cm
     };
 
     // ---------- LIMELIGHT CAMERA POSITION ----------
@@ -201,6 +216,10 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
 
     // The speed we've asked the launcher to spin at. 0 = launcher off.
     private double launcherTargetVelocity = 0;
+
+    // Are we lined up for a CORNER shot? SQUARE sets this to true, TRIANGLE and CIRCLE set it
+    // back to false. A "boolean" is a variable that can only be true or false.
+    private boolean cornerShot = false;
 
     // The newest information from the camera. "null" means the camera can't see our tag.
     private LLResult cameraResult = null;
@@ -437,12 +456,37 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     // =============================================================================================
 
     /*
+     * WHERE we want the tag to show up in the camera picture (as a Tx number) when we're aimed.
+     *   Straight shot: 0, meaning the tag is dead center.
+     *   Corner shot:   a little to one side, so the robot ends up turned a bit farther.
+     *
+     * Why is RED a MINUS number? When the robot turns RIGHT, everything in the camera picture
+     * slides LEFT, including the tag. Left in the picture = negative Tx.
+     * So "turn a bit farther right" means "stop when the tag is a bit LEFT of center".
+     * BLUE is the mirror image, so it's a PLUS number.
+     */
+    double aimTargetTx() {
+        if (!cornerShot) {          // "!" means NOT. So this reads: "if NOT a corner shot"
+            return 0.0;
+        }
+        if (isRedAlliance) {
+            return -CORNER_AIM_OFFSET_DEG;
+        } else {
+            return CORNER_AIM_OFFSET_DEG;
+        }
+    }
+
+    /*
      * Turns "how many degrees off target" into a turn power.
      * Positive = turn right, negative = turn left.
-     * If the goal is to the RIGHT (Tx is positive), we turn RIGHT, so the signs match.
+     * degreesOff = where the tag IS minus where we WANT it.
+     * If the tag is to the RIGHT of where we want it, degreesOff is positive and we turn RIGHT,
+     * so the signs match.
+     *   Straight-shot example: tag at Tx 8, target 0  -> 8 - 0 = 8      -> turn right.
+     *   Red corner example:    tag at Tx 0, target -5 -> 0 - (-5) = 5   -> turn right a bit more.
      */
     double autoAimTurnPower() {
-        double degreesOff = getTx();
+        double degreesOff = getTx() - aimTargetTx();
 
         // Close enough? Stop turning. This stops the robot from wobbling back and forth.
         if (isAimed()) {
@@ -455,9 +499,11 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         return Range.clip(power, -AIM_MAX_POWER, AIM_MAX_POWER);
     }
 
-    // True if the camera sees our goal AND it's within AIM_TOLERANCE degrees of center.
+    // True if the camera sees our goal AND the tag is within AIM_TOLERANCE degrees of where we
+    // want it (center for a straight shot, a bit off to the side for a corner shot).
+    // Math.abs() means "ignore the minus sign", so -3 and 3 both count as 3 degrees off.
     boolean isAimed() {
-        return canSeeGoal() && Math.abs(getTx()) < AIM_TOLERANCE;
+        return canSeeGoal() && Math.abs(getTx() - aimTargetTx()) < AIM_TOLERANCE;
     }
 
     // The light bar shows GREEN when we're aimed at the goal, or our alliance color if not.
@@ -565,16 +611,26 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
      */
     void setLauncherSpeed() {
         if (gamepad1.triangle) {
-            // AUTO speed: if we can see the goal, look up the speed for this distance.
-            // If we can't see it, use our normal straight-shot speed.
+            // STRAIGHT shot, AUTO speed: if we can see the goal, look up the speed for this
+            // distance. If we can't see it, use our normal straight-shot speed.
+            cornerShot = false;
             if (canSeeGoal()) {
                 launcherTargetVelocity = speedForDistance(getDistanceToGoalCm());
             } else {
                 launcherTargetVelocity = LAUNCHER_STRAIGHT_VELOCITY;
             }
         } else if (gamepad1.square) {
-            launcherTargetVelocity = LAUNCHER_CORNER_VELOCITY;
+            // CORNER shot: same as TRIANGLE, plus CORNER_SPEED_BONUS. Also switches auto-aim
+            // to corner aiming (see aimTargetTx()). If we can't see the goal, use our tuned
+            // corner speed instead.
+            cornerShot = true;
+            if (canSeeGoal()) {
+                launcherTargetVelocity = speedForDistance(getDistanceToGoalCm()) + CORNER_SPEED_BONUS;
+            } else {
+                launcherTargetVelocity = LAUNCHER_CORNER_VELOCITY;
+            }
         } else if (gamepad1.circle) {
+            cornerShot = false;
             launcherTargetVelocity = 0;   // off
         }
 
@@ -658,15 +714,19 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
             // What speed TRIANGLE would pick right now (without spinning up the launcher).
             telemetry.addData("TRIANGLE would use", "%.0f (from table, %.0f cm)",
                     speedForDistance(distanceCm), distanceCm);
-            telemetry.addData("Target", "Tx %.1f, Ty %.1f deg%s",
-                    getTx(), getTy(), isAimed() ? " - AIMED" : "");
+            telemetry.addData("SQUARE would use", "%.0f (table + %.0f)",
+                    speedForDistance(distanceCm) + CORNER_SPEED_BONUS, CORNER_SPEED_BONUS);
+            telemetry.addData("Target", "Tx %.1f (want %.1f), Ty %.1f deg%s",
+                    getTx(), aimTargetTx(), getTy(), isAimed() ? " - AIMED" : "");
             telemetry.addData("Goal distance", "%.0f cm (%.1f in)", distanceCm, distanceCm / 2.54);
         } else {
             telemetry.addData("TRIANGLE would use", "%.0f (no tag - straight speed)", LAUNCHER_STRAIGHT_VELOCITY);
+            telemetry.addData("SQUARE would use", "%.0f (no tag - corner speed)", LAUNCHER_CORNER_VELOCITY);
             telemetry.addData("Target", "not visible");
             telemetry.addData("Goal distance", "not visible");
         }
 
+        telemetry.addData("Shot type", cornerShot ? "CORNER (SQUARE)" : "STRAIGHT (TRIANGLE)");
         telemetry.addData("Auto-aim (hold X)", gamepad1.cross ? "ON" : "off");
 
         // IMU: yaw = which way we're facing (0 = the way we faced at INIT, turning LEFT goes UP).
