@@ -28,6 +28,7 @@ import static com.qualcomm.hardware.rev.RevHubOrientationOnRobot.xyzOrientation;
 import static com.qualcomm.robotcore.hardware.DcMotor.ZeroPowerBehavior.BRAKE;
 
 import com.qualcomm.hardware.limelightvision.LLResult;
+import com.qualcomm.hardware.limelightvision.LLResultTypes;
 import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.hardware.rev.RevHubOrientationOnRobot;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
@@ -39,6 +40,7 @@ import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.Gamepad;
 import com.qualcomm.robotcore.hardware.IMU;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
+import com.qualcomm.robotcore.hardware.Servo;
 import com.qualcomm.robotcore.util.Range;
 
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
@@ -81,10 +83,14 @@ import java.util.List;
  *     Right trigger ..... intake IN        Left trigger ..... intake OUT (reverse)
  *     TRIANGLE .......... STRAIGHT shot: launcher AUTO speed (picks a speed based on distance)
  *     SQUARE ............ CORNER shot: AUTO speed + a little extra, and auto-aim turns a bit
- *                         farther (right for RED, left for BLUE). Stays in corner mode until
+ *                         farther (left or right, depending on which tag it sees: see
+ *                         CORNER_TURN_FOR_TAG in SETTINGS). Stays in corner mode until
  *                         you press TRIANGLE or CIRCLE.
  *     CIRCLE ............ launcher OFF (and back to straight-shot aiming)
  *     Either bumper ..... FIRE (only works once the launcher is up to speed)
+ *     D-pad UP .......... RAISE the flower arm
+ *     D-pad DOWN ........ LOWER the flower arm (to pull pollen out of a FLOWER)
+ *     D-pad LEFT/RIGHT .. nudge the flower arm a little (for tuning its positions)
  *   Light bar turns GREEN when the robot is aimed at the goal.
  *
  * WHERE TO CHANGE THINGS
@@ -118,15 +124,33 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
 
     // ---------- CORNER SHOT (press SQUARE) ----------
     // From the corner, the shot needs the robot turned a little MORE than "pointing right at
-    // the tag". So in corner mode, auto-aim stops this many degrees PAST the tag:
-    //   RED alliance  -> turns this many degrees farther RIGHT
-    //   BLUE alliance -> turns this many degrees farther LEFT (the field is a mirror image)
-    // TUNE IT: shots from the corner miss to the LEFT on red -> make this number BIGGER.
-    //          Shots miss to the RIGHT on red -> make it SMALLER.
-    // If BLUE needs to turn the SAME way as red instead of the opposite way, tell a mentor.
+    // the tag". So in corner mode, auto-aim stops this many degrees PAST the tag.
+    // Which WAY it turns (left or right) depends on which tag the camera sees: see the
+    // CORNER_TURN_FOR_TAG table just below.
+    // TUNE IT: corner shots miss on the side you're NOT turning toward -> make this BIGGER.
+    //          Corner shots overshoot past the side you ARE turning toward -> make it SMALLER.
     // (Keep this number about the same size as AIM_TOLERANCE or bigger, or you won't see much
     //  difference: the robot already stops anywhere within AIM_TOLERANCE of its target.)
     final double CORNER_AIM_OFFSET_DEG = 5.0;
+
+    // Which way to turn for a corner shot, for each AprilTag our camera looks for.
+    // Each HIVE has a cell on each end, and the extra turn goes opposite ways for the two ends.
+    //   Red tags:  32 (cell on the far side, away from the audience), 35 (audience side)
+    //   Blue tags: 40 (cell on the audience side), 43 (far side)
+    // Each row means: { tag number, which way to turn }.
+    // If a corner shot from one cell turns the WRONG way, swap TURN_RIGHT and TURN_LEFT on
+    // that tag's row. Keep the commas!
+    // An "int" is a whole number (no decimals). Here TURN_RIGHT and TURN_LEFT are just
+    // easy-to-read names for 1 and -1.
+    final int TURN_RIGHT = 1;
+    final int TURN_LEFT = -1;
+    final int[][] CORNER_TURN_FOR_TAG = {
+            // tag, which way
+            {  35,  TURN_RIGHT },   // red, tested on the field 12/11
+            {  32,  TURN_LEFT  },   // red, the opposite of tag 35
+            {  40,  TURN_LEFT  },   // blue, mirror image of red tag 35 - NOT TESTED YET
+            {  43,  TURN_RIGHT },   // blue, the opposite of tag 40 - NOT TESTED YET
+    };
 
     // Corner shots also need the launcher a little faster than a straight shot from the
     // same distance. SQUARE uses the SHOOTER_TABLE speed PLUS this much.
@@ -144,6 +168,27 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     // we asked for. Firing before it's ready makes shots fall short.
     final double LAUNCHER_READY_MARGIN = 50;
 
+    // ---------- FLOWER ARM (D-pad UP / DOWN) ----------
+    // The flower arm is moved by two regular servos, one on each side. A regular servo (not a
+    // "CR" one) doesn't spin around and around. Instead, you give it a POSITION from 0 to 1
+    // and it turns to that spot and HOLDS it there.
+    //   0 = one end of the servo's travel, 1 = the other end, 0.5 = halfway.
+    //
+    // TODO - TUNE THESE: these two numbers are a first guess.
+    // HOW TO FIND THE RIGHT NUMBERS:
+    //   1. Run the TeleOp and press START.
+    //   2. Tap D-pad RIGHT or LEFT to nudge the arm a little each tap (FLOWER_ARM_NUDGE).
+    //   3. When the arm is where you want it UP, read "Flower arm ... position" on the
+    //      Driver Station screen and type that number into FLOWER_ARM_UP_POSITION.
+    //   4. Do the same for DOWN.
+    // Watch both servos. If they buzz or strain (pushing against the frame, the floor, or each
+    // other), nudge back the other way or press STOP, or the servo gears can strip.
+    final double FLOWER_ARM_UP_POSITION = 0.0;     // arm raised, out of the way (start of match)
+    final double FLOWER_ARM_DOWN_POSITION = 0.5;   // arm lowered into the FLOWER
+
+    // How far ONE tap of D-pad LEFT or RIGHT moves the arm (for finding the numbers above).
+    final double FLOWER_ARM_NUDGE = 0.02;
+
     // ---------- SHOOTER TABLE (used by TRIANGLE) ----------
     // Farther shots need a faster launcher. This table says what speed to use at each distance.
     // Each row means: "if the goal is UP TO this many cm away, use this speed."
@@ -153,7 +198,6 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     //
     // RULES: keep the rows in order from closest to farthest, and keep the commas!
     //
-    // TODO - TUNE THIS: every speed is 1275 for now, so TRIANGLE works like our straight shot.
     // To tune: park the robot so "Goal distance" on the screen is in the middle of a row's range,
     // find the speed that scores every time, and type it into that row.
     // The "TRIANGLE would use" line on the screen shows which speed the table is picking.
@@ -161,8 +205,8 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
             // up to cm,  speed
             {  60,        1200 },   // closer than 60 cm
             {  70,        1250 },   // 60 - 70 cm
-            {  80,        1300 },   // 70 - 80 cm
-            {  90,        1350 },   // 80 - 90 cm
+            {  80,        1250 },   // 70 - 80 cm
+            {  90,        1300 },   // 80 - 90 cm
             {  100,        1350 },   // 90 - 100 cm
             {  110,        1350 },   // 100 - 110 cm
     };
@@ -206,6 +250,8 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     private CRServo windmillServo = null;     // feeds game pieces into the launcher
     private IMU imu = null;                   // motion sensor inside the Control Hub
     private Limelight3A limelight = null;     // the camera
+    private Servo leftFlowerArm = null;       // regular servos: turn to a POSITION and hold it
+    private Servo rightFlowerArm = null;
 
     // =============================================================================================
     //  MEMORY - variables the program uses to remember things from one loop to the next
@@ -220,6 +266,16 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     // Are we lined up for a CORNER shot? SQUARE sets this to true, TRIANGLE and CIRCLE set it
     // back to false. A "boolean" is a variable that can only be true or false.
     private boolean cornerShot = false;
+
+    // The position we're sending to the flower arm servos right now (0 to 1).
+    // D-pad UP/DOWN jump it to the UP/DOWN settings. D-pad LEFT/RIGHT nudge it a little.
+    private double flowerArmPosition = 0;
+
+    // Was D-pad LEFT/RIGHT already pressed last time through loop()? We need to remember this
+    // so ONE tap = ONE nudge. Without it, holding the button for half a second would nudge
+    // about 25 times (loop() runs about 50 times a second).
+    private boolean dpadLeftWasPressed = false;
+    private boolean dpadRightWasPressed = false;
 
     // The newest information from the camera. "null" means the camera can't see our tag.
     private LLResult cameraResult = null;
@@ -255,6 +311,16 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         windmillServo = hardwareMap.get(CRServo.class, "intakeshooter");
         leftIntakeServo = hardwareMap.get(CRServo.class, "frontintakeleft");
         rightIntakeServo = hardwareMap.get(CRServo.class, "frontintakeright");
+        leftFlowerArm = hardwareMap.get(Servo.class, "leftflowerarm");
+        rightFlowerArm = hardwareMap.get(Servo.class, "rightflowerarm");
+
+        // The two flower arm servos face each other (one on each side of the arm), so to lift
+        // the arm, they have to turn OPPOSITE ways. Reversing one of them means we can send
+        // both the SAME position number and they'll work together.
+        // If the two servos fight each other, a mentor should check these lines first.
+        // (We tested on 12/11: the LEFT one is the one that needs to be reversed.)
+        leftFlowerArm.setDirection(Servo.Direction.REVERSE);
+        rightFlowerArm.setDirection(Servo.Direction.FORWARD);
 
         // ---- Make the wheels spin the right way ----
         // The motors on the left and right sides face opposite directions, so one side has to
@@ -273,6 +339,10 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         leftBackDrive.setZeroPowerBehavior(BRAKE);
         rightBackDrive.setZeroPowerBehavior(BRAKE);
         intake.setZeroPowerBehavior(BRAKE);
+
+        // The launcher brakes too, so CIRCLE stops the flywheel quickly instead of letting it
+        // spin down for several seconds. (See setLauncherSpeed() for how "off" works.)
+        launcher.setZeroPowerBehavior(BRAKE);
 
         // ---- Launcher: hold an exact speed ----
         // RUN_USING_ENCODER means: "keep checking the speed sensor and adjust the power to stay
@@ -357,6 +427,12 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         } else {
             limelight.pipelineSwitch(1);
         }
+
+        // Put the flower arm UP at the start of the match and hold it there.
+        // We do this in start(), not init(), so the arm doesn't move while the robot is
+        // sitting on the field waiting for the match to begin.
+        flowerArmPosition = FLOWER_ARM_UP_POSITION;
+        moveFlowerArm();
     }
 
     // =============================================================================================
@@ -386,7 +462,12 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         // STEP 5: Send the final intake power to the intake motor and servos.
         runIntake();
 
-        // STEP 6: Show information on the Driver Station screen.
+        // STEP 6: Flower arm. D-pad UP raises it, D-pad DOWN lowers it,
+        // D-pad LEFT/RIGHT nudge it (for tuning).
+        flowerArmButtons();
+        moveFlowerArm();
+
+        // STEP 7: Show information on the Driver Station screen.
         showTelemetry();
     }
 
@@ -460,20 +541,32 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
      *   Straight shot: 0, meaning the tag is dead center.
      *   Corner shot:   a little to one side, so the robot ends up turned a bit farther.
      *
-     * Why is RED a MINUS number? When the robot turns RIGHT, everything in the camera picture
+     * Why the MINUS sign below? When the robot turns RIGHT, everything in the camera picture
      * slides LEFT, including the tag. Left in the picture = negative Tx.
-     * So "turn a bit farther right" means "stop when the tag is a bit LEFT of center".
-     * BLUE is the mirror image, so it's a PLUS number.
+     * So "turn a bit farther RIGHT" means "stop when the tag is a bit LEFT of center".
+     *   TURN_RIGHT (1):  -(1)  x 5 = -5  -> tag 5 degrees left of center -> robot turned right
+     *   TURN_LEFT (-1):  -(-1) x 5 = +5  -> tag 5 degrees right of center -> robot turned left
      */
     double aimTargetTx() {
         if (!cornerShot) {          // "!" means NOT. So this reads: "if NOT a corner shot"
             return 0.0;
         }
-        if (isRedAlliance) {
-            return -CORNER_AIM_OFFSET_DEG;
-        } else {
-            return CORNER_AIM_OFFSET_DEG;
+        int whichWay = cornerTurnForTag(getTagId());
+        return -whichWay * CORNER_AIM_OFFSET_DEG;
+    }
+
+    /*
+     * Looks up which way to turn for a tag, using CORNER_TURN_FOR_TAG (in SETTINGS).
+     * Returns TURN_RIGHT (1) or TURN_LEFT (-1). If the tag isn't in the table, it returns 0,
+     * which means "no extra turn" (aim straight at the tag).
+     */
+    int cornerTurnForTag(int tagId) {
+        for (int[] row : CORNER_TURN_FOR_TAG) {
+            if (row[0] == tagId) {     // "==" means "is equal to" (one "=" would mean "set to")
+                return row[1];
+            }
         }
+        return 0;
     }
 
     /*
@@ -564,6 +657,33 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         return cameraResult.getTx();
     }
 
+    /*
+     * Which AprilTag number the camera is looking at (for example 32 or 35 on red).
+     * Returns -1 if it can't tell.
+     *
+     * The camera gives us a LIST of every tag it can see (usually just one). If it sees more
+     * than one, we pick the BIGGEST one in the picture, because that's the closest, and it's
+     * the one the camera aims with.
+     * "LLResultTypes.FiducialResult" is the camera's name for "one tag it found"
+     * ("fiducial" is a fancy word for a marker you can measure from).
+     */
+    int getTagId() {
+        if (!canSeeGoal()) {
+            return -1;
+        }
+        List<LLResultTypes.FiducialResult> tags = cameraResult.getFiducialResults();
+        if (tags == null || tags.isEmpty()) {      // "||" means OR
+            return -1;
+        }
+        LLResultTypes.FiducialResult biggest = tags.get(0);   // start with the first tag
+        for (LLResultTypes.FiducialResult tag : tags) {
+            if (tag.getTargetArea() > biggest.getTargetArea()) {
+                biggest = tag;
+            }
+        }
+        return biggest.getFiducialId();
+    }
+
     // Ty: how many degrees the goal is ABOVE (positive) or BELOW (negative) the camera's center.
     // Only call this after checking canSeeGoal().
     double getTy() {
@@ -634,7 +754,16 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
             launcherTargetVelocity = 0;   // off
         }
 
-        launcher.setVelocity(launcherTargetVelocity);
+        // Two different ways to talk to the launcher motor:
+        //   ON  -> setVelocity(): "hold exactly this speed."
+        //   OFF -> setPower(0):   "no power", which makes the BRAKE setting from init() kick in.
+        // Why not just setVelocity(0)? That asks the speed controller to SLOW DOWN to 0, and it
+        // does that gently, so the flywheel coasts for a while. setPower(0) brakes right away.
+        if (launcherTargetVelocity > 0) {
+            launcher.setVelocity(launcherTargetVelocity);
+        } else {
+            launcher.setPower(0);
+        }
     }
 
     /*
@@ -696,6 +825,51 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     }
 
     // =============================================================================================
+    //  FLOWER ARM
+    // =============================================================================================
+
+    /*
+     * Reads the D-pad and decides where the flower arm should go.
+     *   UP / DOWN    -> jump to the UP / DOWN position from SETTINGS.
+     *   RIGHT / LEFT -> nudge the position up / down by FLOWER_ARM_NUDGE, once per TAP.
+     *
+     * "Once per tap": we only nudge at the MOMENT the button goes from not-pressed to pressed.
+     * "dpad_right && !dpadRightWasPressed" reads: "pressed now AND was NOT pressed last time".
+     */
+    void flowerArmButtons() {
+        if (gamepad1.dpad_up) {
+            flowerArmPosition = FLOWER_ARM_UP_POSITION;
+        } else if (gamepad1.dpad_down) {
+            flowerArmPosition = FLOWER_ARM_DOWN_POSITION;
+        }
+
+        if (gamepad1.dpad_right && !dpadRightWasPressed) {
+            flowerArmPosition = flowerArmPosition + FLOWER_ARM_NUDGE;
+        }
+        if (gamepad1.dpad_left && !dpadLeftWasPressed) {
+            flowerArmPosition = flowerArmPosition - FLOWER_ARM_NUDGE;
+        }
+
+        // A servo position has to stay between 0 and 1. Range.clip() trims anything outside.
+        flowerArmPosition = Range.clip(flowerArmPosition, 0.0, 1.0);
+
+        // Remember the buttons for next time through loop().
+        dpadRightWasPressed = gamepad1.dpad_right;
+        dpadLeftWasPressed = gamepad1.dpad_left;
+    }
+
+    /*
+     * Sends the arm position to BOTH servos. They get the same number, and because one of
+     * them is reversed (see init()), they turn opposite ways and lift the arm together.
+     * setPosition() just tells each servo where to go. The servo moves there on its own,
+     * so there's no waiting (and no while loop!) here.
+     */
+    void moveFlowerArm() {
+        leftFlowerArm.setPosition(flowerArmPosition);
+        rightFlowerArm.setPosition(flowerArmPosition);
+    }
+
+    // =============================================================================================
     //  DRIVER STATION SCREEN ("telemetry")
     //  Each telemetry.addData() line shows up as one line on the Driver Station.
     //  "%.0f" means "show this number with 0 decimal places", "%.1f" means 1 decimal place.
@@ -716,8 +890,8 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
                     speedForDistance(distanceCm), distanceCm);
             telemetry.addData("SQUARE would use", "%.0f (table + %.0f)",
                     speedForDistance(distanceCm) + CORNER_SPEED_BONUS, CORNER_SPEED_BONUS);
-            telemetry.addData("Target", "Tx %.1f (want %.1f), Ty %.1f deg%s",
-                    getTx(), aimTargetTx(), getTy(), isAimed() ? " - AIMED" : "");
+            telemetry.addData("Target", "tag %d, Tx %.1f (want %.1f), Ty %.1f deg%s",
+                    getTagId(), getTx(), aimTargetTx(), getTy(), isAimed() ? " - AIMED" : "");
             telemetry.addData("Goal distance", "%.0f cm (%.1f in)", distanceCm, distanceCm / 2.54);
         } else {
             telemetry.addData("TRIANGLE would use", "%.0f (no tag - straight speed)", LAUNCHER_STRAIGHT_VELOCITY);
@@ -727,6 +901,8 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         }
 
         telemetry.addData("Shot type", cornerShot ? "CORNER (SQUARE)" : "STRAIGHT (TRIANGLE)");
+        telemetry.addData("Flower arm", "position %.2f  (UP = %.2f, DOWN = %.2f)",
+                flowerArmPosition, FLOWER_ARM_UP_POSITION, FLOWER_ARM_DOWN_POSITION);
         telemetry.addData("Auto-aim (hold X)", gamepad1.cross ? "ON" : "off");
 
         // IMU: yaw = which way we're facing (0 = the way we faced at INIT, turning LEFT goes UP).

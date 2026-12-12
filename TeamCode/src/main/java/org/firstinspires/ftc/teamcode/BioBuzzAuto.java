@@ -27,6 +27,9 @@ import static com.qualcomm.robotcore.hardware.DcMotor.ZeroPowerBehavior.BRAKE;
 import static org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit.INCH;
 import static org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit.MM;
 
+import com.qualcomm.hardware.limelightvision.LLResult;
+import com.qualcomm.hardware.limelightvision.LLResultTypes;
+import com.qualcomm.hardware.limelightvision.Limelight3A;
 import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.hardware.CRServo;
@@ -35,6 +38,7 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 import com.qualcomm.robotcore.util.ElapsedTime;
+import com.qualcomm.robotcore.util.Range;
 
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 
@@ -57,7 +61,7 @@ import java.util.List;
  *
  * WHAT A ROUTINE LOOKS LIKE
  *   Each routine is a list of steps, done in order, like a recipe:
- *       shoot ... drive ... turn ... strafe ...
+ *       aim ... shoot ... turn back ... drive ... turn ... strafe ...
  *   Look for "THE ROUTINES" below. To change a path, change the numbers in a step.
  *   To make a new routine, copy one, give it a new name, and add the name to ROUTINE_NAMES.
  *
@@ -96,10 +100,10 @@ public class BioBuzzAuto extends OpMode {
     // ---------- LAUNCHER ----------
     // Launcher speeds are in "ticks per second" (the motor's sensor counts 28 ticks per turn).
     // Each routine says which speed it shoots at. These are the speeds our old programs used.
-    final double STRAIGHT_SPEED = 1275;           // straight shot (StraightShoot routines)
+    final double STRAIGHT_SPEED = 1300;           // straight shot (StraightShoot routines)
     final double CORNER_SPEED = 1440;             // corner shot (CornerShoot)
     final double CORNER_PARK_SPEED = 1450;        // corner shot (CornerShoot + Park)
-    final double CORNER_STRAFE_SPEED = 1425;      // first corner shot (CornerShoot + Strafe)
+    final double CORNER_STRAFE_SPEED = 1350;      // first corner shot (CornerShoot + Strafe)
     final double CENTER_STRAFE_SPEED = 1300;      // second shot from the center (CornerShoot + Strafe)
 
     // The launcher is "ready to fire" when it's within this many ticks/sec of its target speed.
@@ -121,6 +125,32 @@ public class BioBuzzAuto extends OpMode {
 
     // A move counts as "there" when the wheels are within this many mm of where they should be.
     final double TOLERANCE_MM = 10;
+
+    // ---------- AUTO-AIM (the aimCorner / aimStraight steps) ----------
+    // Same idea as holding CROSS in the TeleOp: the Limelight camera finds our goal's AprilTag
+    // and the robot turns until it's pointed the right way.
+    // KEEP THESE THE SAME AS IN THE TELEOP, so the robot aims the same way in both programs.
+    final double AIM_DIVISOR = 40.0;          // turn speed = degrees off / AIM_DIVISOR
+    final double AIM_TOLERANCE = 5.0;         // within this many degrees = "aimed"
+    final double AIM_MAX_POWER = 0.4;         // fastest the robot may turn while aiming
+    final double CORNER_AIM_OFFSET_DEG = 5.0; // corner shot: turn this many degrees PAST the tag
+
+    // The robot has to STAY aimed for this long before we call it done. Robots drift a little
+    // after they stop turning, so this makes sure it has really settled.
+    final double AIM_SETTLE_SECONDS = 0.2;
+
+    // Which way to turn for a CORNER shot, for each tag. Copied from the TeleOp:
+    // if you change a row there, change it here too!
+    // Each row: { tag number, which way }.
+    final int TURN_RIGHT = 1;
+    final int TURN_LEFT = -1;
+    final int[][] CORNER_TURN_FOR_TAG = {
+            // tag, which way
+            {  35,  TURN_RIGHT },   // red, tested in TeleOp 12/11
+            {  32,  TURN_LEFT  },   // red, the opposite of tag 35
+            {  40,  TURN_LEFT  },   // blue - NOT TESTED YET
+            {  43,  TURN_RIGHT },   // blue - NOT TESTED YET
+    };
 
     // =============================================================================================
     //  THE ROUTINES
@@ -147,6 +177,15 @@ public class BioBuzzAuto extends OpMode {
      *   drive(distance, unit, pause)     forward (+) or backward (-), then pause this many seconds
      *   strafe(distance, unit, pause)    slide right (+) or left (-), then pause
      *   turn(degrees, speed, pause)      turn left (+) or right (-), then pause
+     *   aimCorner(maxSeconds)            use the camera to aim for a CORNER shot (turns a little
+     *                                    past the tag, like SQUARE + CROSS in the TeleOp)
+     *   aimStraight(maxSeconds)          use the camera to aim STRAIGHT at the tag
+     *                                    (like TRIANGLE + CROSS in the TeleOp)
+     *                                    If the camera can't see the tag, the robot doesn't
+     *                                    turn. It gives up after maxSeconds and moves on.
+     *   undoAim()                        turn back by exactly how much the last aim step turned,
+     *                                    so the rest of the path starts from the same direction
+     *                                    as before aiming. Put it right AFTER the shoot step.
      *   Units: INCH or MM.
      */
     List<Step> buildRoutine(String name) {
@@ -165,10 +204,10 @@ public class BioBuzzAuto extends OpMode {
 
             case "StraightShoot + Park":
                 steps.add(shootUntil(STRAIGHT_SPEED, 5));
-                steps.add(drive(-300, MM, 0));
-                steps.add(drive(-110, INCH, 1));
+                steps.add(drive(-100, INCH, 1));
                 steps.add(turn(150, 1, 1));
-                steps.add(drive(-70, INCH, 1));
+                steps.add(drive(-60, INCH, 1));
+                steps.add(drive(5, INCH, 1));
                 break;
 
             case "CornerShoot":
@@ -185,14 +224,18 @@ public class BioBuzzAuto extends OpMode {
                 break;
 
             case "CornerShoot + Strafe":
+                steps.add(aimCorner(1.5));                       // camera aims for the corner shot
                 steps.add(shootUntil(CORNER_STRAFE_SPEED, 5));
+                steps.add(undoAim());                            // face the way we started again
                 steps.add(intakeOn());
                 steps.add(turn(45, 1, 1));
                 steps.add(strafe(20, INCH, 1));
                 steps.add(drive(20, INCH, 1));
                 steps.add(strafe(-54, INCH, 1));
                 steps.add(drive(15, INCH, 1));
+                steps.add(aimStraight(1.5));                     // camera aims straight at the goal
                 steps.add(shootUntil(CENTER_STRAFE_SPEED, 20));   // second round of shooting
+                steps.add(undoAim());
                 // WARNING: the rest of this routine probably won't finish before AUTO ends at
                 // 30 seconds. The robot just stops wherever it is when time runs out.
                 steps.add(drive(-110, INCH, 1));
@@ -209,14 +252,15 @@ public class BioBuzzAuto extends OpMode {
 
     // The kinds of steps a routine can have.
     // An "enum" is a short list of choices that are allowed, and nothing else. A step's type
-    // must be one of these five. (If you misspell one, Android Studio shows an error right away,
+    // must be one of these. (If you misspell one, Android Studio shows an error right away,
     // which is safer than using plain words.)
-    enum StepType { SHOOT, INTAKE_ON, DRIVE, STRAFE, TURN }
+    enum StepType { SHOOT, INTAKE_ON, DRIVE, STRAFE, TURN, AIM_CORNER, AIM_STRAIGHT, UNDO_AIM }
 
     /*
      * One step of a routine. Think of it as one line of a recipe.
      * Not every step uses every number. A SHOOT step uses speed and amount (clock seconds),
-     * a DRIVE step uses amount (millimeters) and pauseSeconds, and so on.
+     * a DRIVE step uses amount (millimeters) and pauseSeconds, an AIM step uses amount
+     * (the most seconds it may take), and so on.
      *
      * A "class" is a blueprint. This blueprint says "every Step has a type, an amount, a speed,
      * a pause and a description". Each time we write "new Step(...)", Java builds one Step
@@ -224,7 +268,8 @@ public class BioBuzzAuto extends OpMode {
      */
     class Step {
         StepType type;
-        double amount;          // how far (mm), how much to turn (degrees), or the clock time to stop shooting
+        double amount;          // how far (mm), how much to turn (degrees), the clock time to stop
+                                // shooting, or the most seconds an aim step may take
         double speed;           // launcher speed for SHOOT, or turning speed for TURN
         double pauseSeconds;    // how long to wait once a move is finished
         String description;     // shown on the Driver Station screen
@@ -272,6 +317,20 @@ public class BioBuzzAuto extends OpMode {
                 "Turn " + degrees + " degrees");
     }
 
+    Step aimCorner(double maxSeconds) {
+        return new Step(StepType.AIM_CORNER, maxSeconds, 0, 0,
+                "Aim (corner shot), up to " + maxSeconds + " s");
+    }
+
+    Step aimStraight(double maxSeconds) {
+        return new Step(StepType.AIM_STRAIGHT, maxSeconds, 0, 0,
+                "Aim (straight shot), up to " + maxSeconds + " s");
+    }
+
+    Step undoAim() {
+        return new Step(StepType.UNDO_AIM, 0, DRIVE_SPEED, 0, "Turn back from aiming");
+    }
+
     // =============================================================================================
     //  HARDWARE - the motors and servos on the robot (same names as in the TeleOp)
     // =============================================================================================
@@ -284,6 +343,7 @@ public class BioBuzzAuto extends OpMode {
     private CRServo leftIntakeServo = null;
     private CRServo rightIntakeServo = null;
     private CRServo windmillServo = null;
+    private Limelight3A limelight = null;     // the camera
 
     // =============================================================================================
     //  MEMORY - variables the program uses to remember things from one loop to the next
@@ -312,6 +372,21 @@ public class BioBuzzAuto extends OpMode {
     // autoClock counts seconds since START. pauseTimer measures how long we've been "there".
     private ElapsedTime autoClock = new ElapsedTime();
     private ElapsedTime pauseTimer = new ElapsedTime();
+
+    // aimTimer: how long the current aim step has been going (so we can give up).
+    // aimedTimer: how long we've STAYED aimed (so we know the robot has settled).
+    private ElapsedTime aimTimer = new ElapsedTime();
+    private ElapsedTime aimedTimer = new ElapsedTime();
+
+    // The newest information from the camera. "null" means it can't see our goal's tag.
+    private LLResult cameraResult = null;
+
+    // How far each wheel turned during the last aim step, in ticks.
+    // undoAim() turns the wheels back by these amounts.
+    private int aimTicksLeftFront = 0;
+    private int aimTicksRightFront = 0;
+    private int aimTicksLeftBack = 0;
+    private int aimTicksRightBack = 0;
 
     // =============================================================================================
     //  init() - runs ONE time when the driver presses INIT
@@ -356,6 +431,20 @@ public class BioBuzzAuto extends OpMode {
         windmillServo.setPower(0);
         rightIntakeServo.setDirection(DcMotorSimple.Direction.REVERSE);
         windmillServo.setDirection(DcMotorSimple.Direction.REVERSE);
+
+        // Limelight camera: same as the TeleOp. Look for "limelight", and if the Driver Station
+        // named it something else ("Ethernet Device"), use any Limelight that's plugged in.
+        limelight = hardwareMap.tryGet(Limelight3A.class, "limelight");
+        if (limelight == null) {
+            List<Limelight3A> allLimelights = hardwareMap.getAll(Limelight3A.class);
+            if (allLimelights.isEmpty()) {
+                throw new IllegalStateException(
+                        "No Limelight in the robot configuration. On the Driver Station: Configure Robot, "
+                        + "Edit, Scan, make sure 'Ethernet Device' is listed, then Save and restart.");
+            }
+            limelight = allLimelights.get(0);
+        }
+        limelight.start();
 
         telemetry.addData("Status", "Initialized");
     }
@@ -414,6 +503,14 @@ public class BioBuzzAuto extends OpMode {
         stepNumber = 0;
         stepStarted = false;
         autoClock.reset();   // the AUTO clock starts at 0 now
+
+        // Tell the camera which alliance's tags to look for (same pipelines as the TeleOp):
+        // pipeline 0 = RED tags, pipeline 1 = BLUE tags.
+        if (isRedAlliance) {
+            limelight.pipelineSwitch(0);
+        } else {
+            limelight.pipelineSwitch(1);
+        }
     }
 
     // =============================================================================================
@@ -421,6 +518,9 @@ public class BioBuzzAuto extends OpMode {
     // =============================================================================================
     @Override
     public void loop() {
+        // Get the newest camera info ONCE per loop, so everything below uses the same picture.
+        readCamera();
+
         if (stepNumber < steps.size()) {
             Step step = steps.get(stepNumber);
 
@@ -462,10 +562,21 @@ public class BioBuzzAuto extends OpMode {
 
     // Runs ONCE when a step begins.
     void startStep(Step step) {
-        if (step.type == StepType.DRIVE || step.type == StepType.STRAFE || step.type == StepType.TURN) {
+        if (step.type == StepType.DRIVE || step.type == StepType.STRAFE || step.type == StepType.TURN
+                || step.type == StepType.UNDO_AIM) {
             // Every move measures from where the robot is NOW, so set the wheel counters to 0.
             resetDriveEncoders();
             pauseTimer.reset();
+        }
+        if (step.type == StepType.AIM_CORNER || step.type == StepType.AIM_STRAIGHT) {
+            // Set the wheel counters to 0, so at the end we know exactly how far aiming turned.
+            resetDriveEncoders();
+            // While aiming, we set each wheel's POWER directly (like the TeleOp does), instead
+            // of telling it a position to drive to. RUN_USING_ENCODER lets us do that while
+            // still counting ticks.
+            setDriveMode(DcMotor.RunMode.RUN_USING_ENCODER);
+            aimTimer.reset();
+            aimedTimer.reset();
         }
     }
 
@@ -483,6 +594,12 @@ public class BioBuzzAuto extends OpMode {
                 return strafeTo(step.amount * directionFlip(), step.speed, step.pauseSeconds);
             case TURN:
                 return turnTo(step.amount * directionFlip(), step.speed, step.pauseSeconds);
+            case AIM_CORNER:
+                return aim(true, step.amount);
+            case AIM_STRAIGHT:
+                return aim(false, step.amount);
+            case UNDO_AIM:
+                return undoAimTo(step.speed, step.pauseSeconds);
         }
         return true;
     }
@@ -494,6 +611,15 @@ public class BioBuzzAuto extends OpMode {
             launcher.setVelocity(0);
             windmillServo.setPower(0);
             intakePower = intakeRunning ? 1 : 0;   // intake on? then 1, otherwise 0
+        }
+        if (step.type == StepType.AIM_CORNER || step.type == StepType.AIM_STRAIGHT) {
+            // Done aiming: stop the wheels (BRAKE holds them), and write down how far each
+            // wheel turned, so undoAim() can turn back by exactly that much later.
+            setTurnPower(0);
+            aimTicksLeftFront = leftFrontDrive.getCurrentPosition();
+            aimTicksRightFront = rightFrontDrive.getCurrentPosition();
+            aimTicksLeftBack = leftBackDrive.getCurrentPosition();
+            aimTicksRightBack = rightBackDrive.getCurrentPosition();
         }
     }
 
@@ -527,6 +653,132 @@ public class BioBuzzAuto extends OpMode {
         intakePower = 1;
         leftIntakeServo.setPower(1);
         rightIntakeServo.setPower(1);
+    }
+
+    // =============================================================================================
+    //  AUTO-AIM (same idea as holding CROSS in the TeleOp)
+    // =============================================================================================
+
+    /*
+     * Turns the robot until the camera says we're aimed, then returns true.
+     *   cornerShot = true  -> aim a little PAST the tag (see CORNER_TURN_FOR_TAG)
+     *   cornerShot = false -> aim straight at the tag
+     * Gives up and returns true after maxSeconds, even if we're not aimed, so AUTO never gets
+     * stuck here (for example, if the camera can't see the tag at all).
+     */
+    boolean aim(boolean cornerShot, double maxSeconds) {
+        if (aimTimer.seconds() > maxSeconds) {
+            return true;   // out of time: give up and move on
+        }
+
+        if (!canSeeGoal()) {
+            // Can't see the tag: don't turn (we don't know which way!), just wait.
+            setTurnPower(0);
+            aimedTimer.reset();
+            return false;
+        }
+
+        // Same math as the TeleOp: degrees off = where the tag IS minus where we WANT it.
+        double degreesOff = getTx() - aimTargetTx(cornerShot);
+
+        // "Math.abs" ignores the minus sign, so -3 and 3 both count as 3 degrees off.
+        if (Math.abs(degreesOff) < AIM_TOLERANCE) {
+            setTurnPower(0);
+            // Aimed! But only finish once we've STAYED aimed for AIM_SETTLE_SECONDS.
+            return aimedTimer.seconds() > AIM_SETTLE_SECONDS;
+        }
+
+        // Not aimed yet: turn toward the target. Farther off = turn faster (up to the max).
+        aimedTimer.reset();
+        double power = Range.clip(degreesOff / AIM_DIVISOR, -AIM_MAX_POWER, AIM_MAX_POWER);
+        setTurnPower(power);
+        return false;
+    }
+
+    /*
+     * WHERE we want the tag in the camera picture (Tx) when we're aimed. Same as the TeleOp:
+     *   straight shot: 0 (dead center)
+     *   corner shot:   5 degrees to one side. When the robot turns RIGHT, the tag slides LEFT
+     *                  in the picture (negative Tx), so TURN_RIGHT means a MINUS target.
+     */
+    double aimTargetTx(boolean cornerShot) {
+        if (!cornerShot) {
+            return 0.0;
+        }
+        int whichWay = cornerTurnForTag(getTagId());
+        return -whichWay * CORNER_AIM_OFFSET_DEG;
+    }
+
+    // Looks up which way to turn for a tag. Returns 1 (right), -1 (left), or 0 if the tag
+    // isn't in the table (then we just aim straight at it).
+    int cornerTurnForTag(int tagId) {
+        for (int[] row : CORNER_TURN_FOR_TAG) {
+            if (row[0] == tagId) {
+                return row[1];
+            }
+        }
+        return 0;
+    }
+
+    // Turn in place with this power: positive = turn RIGHT, negative = turn LEFT.
+    // (Left wheels forward and right wheels backward = turn right, same as the TeleOp.)
+    void setTurnPower(double power) {
+        leftFrontDrive.setPower(power);
+        leftBackDrive.setPower(power);
+        rightFrontDrive.setPower(-power);
+        rightBackDrive.setPower(-power);
+    }
+
+    /*
+     * Turns back by exactly how far the last aim step turned: each wheel goes back the same
+     * number of ticks it moved while aiming. Then the rest of the path starts out facing the
+     * same way it would have without aiming.
+     */
+    boolean undoAimTo(double speed, double pauseSeconds) {
+        setDriveTargets(-aimTicksLeftFront, -aimTicksRightFront,
+                -aimTicksLeftBack, -aimTicksRightBack, speed);
+        return arrived(-aimTicksLeftFront, pauseSeconds);
+    }
+
+    // =============================================================================================
+    //  LIMELIGHT CAMERA (same as the TeleOp)
+    // =============================================================================================
+
+    // Ask the camera for its newest result. If it can't see a valid tag, remember "nothing" (null).
+    void readCamera() {
+        LLResult result = limelight.getLatestResult();
+        if (result != null && result.isValid()) {
+            cameraResult = result;
+        } else {
+            cameraResult = null;
+        }
+    }
+
+    boolean canSeeGoal() {
+        return cameraResult != null;
+    }
+
+    // Tx: how many degrees the tag is LEFT (negative) or RIGHT (positive) of the picture's center.
+    double getTx() {
+        return cameraResult.getTx();
+    }
+
+    // Which tag number the camera sees (the biggest one, if it sees more than one). -1 = none.
+    int getTagId() {
+        if (!canSeeGoal()) {
+            return -1;
+        }
+        List<LLResultTypes.FiducialResult> tags = cameraResult.getFiducialResults();
+        if (tags == null || tags.isEmpty()) {
+            return -1;
+        }
+        LLResultTypes.FiducialResult biggest = tags.get(0);
+        for (LLResultTypes.FiducialResult tag : tags) {
+            if (tag.getTargetArea() > biggest.getTargetArea()) {
+                biggest = tag;
+            }
+        }
+        return biggest.getFiducialId();
     }
 
     // =============================================================================================
@@ -602,10 +854,15 @@ public class BioBuzzAuto extends OpMode {
 
     // Stop the drive motors and set their distance counters back to 0.
     void resetDriveEncoders() {
-        leftFrontDrive.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
-        rightFrontDrive.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
-        leftBackDrive.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
-        rightBackDrive.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
+        setDriveMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
+    }
+
+    // Put all four drive motors in the same mode.
+    void setDriveMode(DcMotor.RunMode mode) {
+        leftFrontDrive.setMode(mode);
+        rightFrontDrive.setMode(mode);
+        leftBackDrive.setMode(mode);
+        rightBackDrive.setMode(mode);
     }
 
     // =============================================================================================
@@ -642,6 +899,11 @@ public class BioBuzzAuto extends OpMode {
         }
 
         telemetry.addData("Launcher", "%.0f", launcher.getVelocity());
+        if (canSeeGoal()) {
+            telemetry.addData("Camera", "tag %d, Tx %.1f", getTagId(), getTx());
+        } else {
+            telemetry.addData("Camera", "can't see our tag");
+        }
         telemetry.addData("Wheels now", "LF %d, RF %d, LB %d, RB %d",
                 leftFrontDrive.getCurrentPosition(), rightFrontDrive.getCurrentPosition(),
                 leftBackDrive.getCurrentPosition(), rightBackDrive.getCurrentPosition());
