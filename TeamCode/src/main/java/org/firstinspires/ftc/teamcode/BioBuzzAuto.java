@@ -100,7 +100,7 @@ public class BioBuzzAuto extends OpMode {
     // ---------- LAUNCHER ----------
     // Launcher speeds are in "ticks per second" (the motor's sensor counts 28 ticks per turn).
     // Each routine says which speed it shoots at. These are the speeds our old programs used.
-    final double STRAIGHT_SPEED = 1300;           // straight shot (StraightShoot routines)
+    final double STRAIGHT_SPEED = 1250;           // straight shot (StraightShoot routines)
     final double CORNER_SPEED = 1440;             // corner shot (CornerShoot)
     final double CORNER_PARK_SPEED = 1450;        // corner shot (CornerShoot + Park)
     final double CORNER_STRAFE_SPEED = 1350;      // first corner shot (CornerShoot + Strafe)
@@ -164,6 +164,9 @@ public class BioBuzzAuto extends OpMode {
             "CornerShoot",
             "CornerShoot + Park",
             "CornerShoot + Strafe",
+            "LeaveOnly",
+            "Leave + Park",
+            "StraightShoot + Collect + Shoot + Park",
     };
 
     /*
@@ -173,7 +176,9 @@ public class BioBuzzAuto extends OpMode {
      * The steps you can use:
      *   shootUntil(speed, clockSeconds)  spin up the launcher and fire until the AUTO clock
      *                                    reaches clockSeconds (the clock starts at 0 at START)
-     *   intakeOn()                       turn on the intake (stays on until the routine ends)
+     *   intakeOn()                       turn on the intake (stays on until intakeOff()
+     *                                    or the end of the routine)
+     *   intakeOff()                      turn off the intake motor and both intake servos
      *   drive(distance, unit, pause)     forward (+) or backward (-), then pause this many seconds
      *   strafe(distance, unit, pause)    slide right (+) or left (-), then pause
      *   turn(degrees, speed, pause)      turn left (+) or right (-), then pause
@@ -210,6 +215,27 @@ public class BioBuzzAuto extends OpMode {
                 steps.add(drive(5, INCH, 1));
                 break;
 
+            case "StraightShoot + Collect + Shoot + Park":
+                steps.add(shootUntil(STRAIGHT_SPEED, 5));
+                steps.add(drive(-10, INCH, 0.3));
+                steps.add(strafe(-60, INCH, 0.3));
+                steps.add(intakeOn());
+                steps.add(drive(20, INCH, 0.3));
+                steps.add(drive(-5, INCH, 0.3));
+                steps.add(strafe(-10, INCH, 0.3));
+                steps.add(drive(10, INCH, 0.3));
+                steps.add(strafe(65, INCH, 0.3));
+                steps.add(intakeOff());
+                steps.add(drive(20,INCH,0.3));
+                steps.add(drive(-130, INCH, 0.3));
+                steps.add(turn(300, 1, 0.3));
+                steps.add(aimStraight(1.5));
+                steps.add(shootUntil(STRAIGHT_SPEED, 27));   // until 29 s: AUTO ends at 30
+                steps.add(undoAim());
+                steps.add(turn(75,1,0.3));
+                steps.add(drive(-60, INCH, 0.3));
+                break;
+
             case "CornerShoot":
                 steps.add(shootUntil(CORNER_SPEED, 10));
                 steps.add(drive(-120, MM, 2));               // back away from the wall
@@ -242,6 +268,17 @@ public class BioBuzzAuto extends OpMode {
                 steps.add(turn(150, 1, 1));
                 steps.add(drive(-70, INCH, 1));
                 break;
+
+            case "LeaveOnly":
+                steps.add(drive(-5, INCH, 1));
+                break;
+            case "Leave + Park":
+                steps.add(drive(-100, INCH, 1));
+                steps.add(turn(150, 1, 1));
+                steps.add(drive(-20, INCH, 1));
+                steps.add(drive(20, INCH, 1));
+
+                break;
         }
         return steps;
     }
@@ -254,7 +291,7 @@ public class BioBuzzAuto extends OpMode {
     // An "enum" is a short list of choices that are allowed, and nothing else. A step's type
     // must be one of these. (If you misspell one, Android Studio shows an error right away,
     // which is safer than using plain words.)
-    enum StepType { SHOOT, INTAKE_ON, DRIVE, STRAFE, TURN, AIM_CORNER, AIM_STRAIGHT, UNDO_AIM }
+    enum StepType { SHOOT, INTAKE_ON, INTAKE_OFF, DRIVE, STRAFE, TURN, AIM_CORNER, AIM_STRAIGHT, UNDO_AIM }
 
     /*
      * One step of a routine. Think of it as one line of a recipe.
@@ -299,6 +336,10 @@ public class BioBuzzAuto extends OpMode {
 
     Step intakeOn() {
         return new Step(StepType.INTAKE_ON, 0, 0, 0, "Intake on");
+    }
+
+    Step intakeOff() {
+        return new Step(StepType.INTAKE_OFF, 0, 0, 0, "Intake off");
     }
 
     Step drive(double distance, DistanceUnit unit, double pauseSeconds) {
@@ -380,6 +421,9 @@ public class BioBuzzAuto extends OpMode {
 
     // The newest information from the camera. "null" means it can't see our goal's tag.
     private LLResult cameraResult = null;
+
+    // Which camera pipeline we last asked for (0 = red tags, 1 = blue tags, -1 = not set yet).
+    private int currentPipeline = -1;
 
     // How far each wheel turned during the last aim step, in ticks.
     // undoAim() turns the wheels back by these amounts.
@@ -479,6 +523,17 @@ public class BioBuzzAuto extends OpMode {
             isRedAlliance = false;
         }
 
+        // Tell the camera which alliance's tags to look for RIGHT NOW, during INIT, so it's
+        // already looking at the right tags when START is pressed. (Switching only at START
+        // gave the camera no time: for the first moment it could still be showing the OTHER
+        // alliance's tags, and the first aim step could turn toward the wrong goal.)
+        // We only switch when the alliance changes, not 50 times a second.
+        int wantedPipeline = isRedAlliance ? 0 : 1;   // pipeline 0 = RED tags, 1 = BLUE tags
+        if (wantedPipeline != currentPipeline) {
+            limelight.pipelineSwitch(wantedPipeline);
+            currentPipeline = wantedPipeline;
+        }
+
         // Show the choices. The ">" marks the selected routine.
         telemetry.addLine("D-PAD up/down = routine,  CIRCLE = red,  SQUARE = blue");
         telemetry.addLine("");
@@ -492,6 +547,14 @@ public class BioBuzzAuto extends OpMode {
         telemetry.addLine("");
         telemetry.addData("Alliance", isRedAlliance ? "RED" : "BLUE");
         telemetry.addData("Turns and strafes", flipDirections() ? "FLIPPED for this alliance" : "as written");
+
+        // Can the camera see our tag from where the robot is sitting? Check this before START!
+        readCamera();
+        if (canSeeGoal()) {
+            telemetry.addData("Camera", "sees tag %d, Tx %.1f", getTagId(), getTx());
+        } else {
+            telemetry.addData("Camera", "can't see our tag from here");
+        }
     }
 
     // =============================================================================================
@@ -588,6 +651,9 @@ public class BioBuzzAuto extends OpMode {
             case INTAKE_ON:
                 turnIntakeOn();
                 return true;   // this step finishes right away
+            case INTAKE_OFF:
+                turnIntakeOff();
+                return true;   // this step finishes right away too
             case DRIVE:
                 return driveTo(step.amount, step.speed, step.pauseSeconds);
             case STRAFE:
@@ -653,6 +719,15 @@ public class BioBuzzAuto extends OpMode {
         intakePower = 1;
         leftIntakeServo.setPower(1);
         rightIntakeServo.setPower(1);
+    }
+
+    // Turn off the intake motor and both intake servos.
+    // intakeRunning = false also tells the SHOOT step not to leave the intake on afterward.
+    void turnIntakeOff() {
+        intakeRunning = false;
+        intakePower = 0;
+        leftIntakeServo.setPower(0);
+        rightIntakeServo.setPower(0);
     }
 
     // =============================================================================================
