@@ -218,22 +218,22 @@ public class BioBuzzAuto extends OpMode {
             case "StraightShoot + Collect + Shoot + Park":
                 steps.add(shootUntil(STRAIGHT_SPEED, 5));
                 steps.add(drive(-10, INCH, 0.3));
-                steps.add(strafe(-60, INCH, 0.3));
+                steps.add(strafe(-50, INCH, 0.3));
                 steps.add(intakeOn());
-                steps.add(drive(20, INCH, 0.3));
+                steps.add(drive(20, INCH, 0.6));
                 steps.add(drive(-5, INCH, 0.3));
                 steps.add(strafe(-10, INCH, 0.3));
-                steps.add(drive(10, INCH, 0.3));
+                steps.add(drive(10, INCH, 0.6));
                 steps.add(strafe(65, INCH, 0.3));
                 steps.add(intakeOff());
-                steps.add(drive(20,INCH,0.3));
-                steps.add(drive(-130, INCH, 0.3));
+                steps.add(drive(10,INCH,0.3));
+                steps.add(drive(-115, INCH, 0.3));
                 steps.add(turn(300, 1, 0.3));
                 steps.add(aimStraight(1.5));
-                steps.add(shootUntil(STRAIGHT_SPEED, 27));   // until 29 s: AUTO ends at 30
+                steps.add(shootUntil(STRAIGHT_SPEED, 27));   // until 27 s: AUTO ends at 30
                 steps.add(undoAim());
                 steps.add(turn(75,1,0.3));
-                steps.add(drive(-60, INCH, 0.3));
+                steps.add(drive(-65, INCH, 0.3));
                 break;
 
             case "CornerShoot":
