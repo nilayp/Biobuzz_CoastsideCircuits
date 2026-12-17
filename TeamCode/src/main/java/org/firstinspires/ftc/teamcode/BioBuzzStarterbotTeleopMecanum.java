@@ -131,7 +131,7 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     //          Corner shots overshoot past the side you ARE turning toward -> make it SMALLER.
     // (Keep this number about the same size as AIM_TOLERANCE or bigger, or you won't see much
     //  difference: the robot already stops anywhere within AIM_TOLERANCE of its target.)
-    final double CORNER_AIM_OFFSET_DEG = 5.0;
+    final double CORNER_AIM_OFFSET_DEG = 4.0;
 
     // Which way to turn for a corner shot, for each AprilTag our camera looks for.
     // Each HIVE has a cell on each end, and the extra turn goes opposite ways for the two ends.
@@ -183,8 +183,8 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     //   4. Do the same for DOWN.
     // Watch both servos. If they buzz or strain (pushing against the frame, the floor, or each
     // other), nudge back the other way or press STOP, or the servo gears can strip.
-    final double FLOWER_ARM_UP_POSITION = 0.0;     // arm raised, out of the way (start of match)
-    final double FLOWER_ARM_DOWN_POSITION = 0.5;   // arm lowered into the FLOWER
+    final double FLOWER_ARM_UP_POSITION = 0.16;     // arm raised, out of the way (start of match)
+    final double FLOWER_ARM_DOWN_POSITION = 0.98;   // arm lowered into the FLOWER
 
     // How far ONE tap of D-pad LEFT or RIGHT moves the arm (for finding the numbers above).
     final double FLOWER_ARM_NUDGE = 0.02;
@@ -292,6 +292,8 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     private double rightBackPower;
     private double intakePower;
 
+    private boolean wasReadyToShoot = false;
+
     // =============================================================================================
     //  init() - runs ONE time when the driver presses INIT
     // =============================================================================================
@@ -319,8 +321,8 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         // both the SAME position number and they'll work together.
         // If the two servos fight each other, a mentor should check these lines first.
         // (We tested on 12/11: the LEFT one is the one that needs to be reversed.)
-        leftFlowerArm.setDirection(Servo.Direction.REVERSE);
-        rightFlowerArm.setDirection(Servo.Direction.FORWARD);
+        leftFlowerArm.setDirection(Servo.Direction.FORWARD);
+        rightFlowerArm.setDirection(Servo.Direction.REVERSE);
 
         // ---- Make the wheels spin the right way ----
         // The motors on the left and right sides face opposite directions, so one side has to
@@ -466,6 +468,15 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         // D-pad LEFT/RIGHT nudge it (for tuning).
         flowerArmButtons();
         moveFlowerArm();
+
+        // Rumble the driver controller if ready to shoot
+        boolean readyToShoot = isAimed()
+                && launcherTargetVelocity > 0
+                && Math.abs(launcher.getVelocity() - launcherTargetVelocity) < LAUNCHER_READY_MARGIN;
+        if (readyToShoot && !wasReadyToShoot) {
+            gamepad1.rumble(300);
+        }
+        wasReadyToShoot = readyToShoot;
 
         // STEP 7: Show information on the Driver Station screen.
         showTelemetry();
