@@ -178,7 +178,7 @@ public class BioBuzzAuto extends OpMode {
      *                                    reaches clockSeconds (the clock starts at 0 at START)
      *   intakeOn()                       turn on the intake (stays on until intakeOff()
      *                                    or the end of the routine)
-     *   intakeOff()                      turn off the intake motor and both intake servos
+     *   intakeOff()                      turn off the intake motor
      *   drive(distance, unit, pause)     forward (+) or backward (-), then pause this many seconds
      *   strafe(distance, unit, pause)    slide right (+) or left (-), then pause
      *   turn(degrees, speed, pause)      turn left (+) or right (-), then pause
@@ -381,8 +381,17 @@ public class BioBuzzAuto extends OpMode {
     private DcMotor rightBackDrive = null;
     private DcMotorEx launcher = null;
     private DcMotor intake = null;
-    private CRServo leftIntakeServo = null;
-    private CRServo rightIntakeServo = null;
+    // CORNER-WHEELS: private CRServo leftIntakeServo = null;
+    // CORNER-WHEELS: private CRServo rightIntakeServo = null;
+    // ---------------------------------------------------------------------------------------------
+    //  CORNER WHEELS REMOVED (12/30): we replaced the two front-corner intake wheels (the servos
+    //  "frontintakeleft" and "frontintakeright") with wedges, to test them.
+    //  Every line that used those servos is turned OFF with "// CORNER-WHEELS: " in front of it,
+    //  so the computer skips it. Nothing was deleted.
+    //  TO BRING THE WHEELS BACK: in Android Studio use Edit > Find > Replace, search for
+    //  "// CORNER-WHEELS: " (with the space at the end), leave "Replace" empty, and click Replace All.
+    //  Make sure both servos are back in the robot configuration on the Driver Station first.
+    // ---------------------------------------------------------------------------------------------
     private CRServo windmillServo = null;
     private Limelight3A limelight = null;     // the camera
 
@@ -445,8 +454,8 @@ public class BioBuzzAuto extends OpMode {
         intake = hardwareMap.get(DcMotor.class, "intake");
         launcher = hardwareMap.get(DcMotorEx.class, "shooter");
         windmillServo = hardwareMap.get(CRServo.class, "intakeshooter");
-        leftIntakeServo = hardwareMap.get(CRServo.class, "frontintakeleft");
-        rightIntakeServo = hardwareMap.get(CRServo.class, "frontintakeright");
+        // CORNER-WHEELS: leftIntakeServo = hardwareMap.get(CRServo.class, "frontintakeleft");
+        // CORNER-WHEELS: rightIntakeServo = hardwareMap.get(CRServo.class, "frontintakeright");
 
         // Wheel directions. These MUST match the TeleOp, so both programs agree on "forward".
         leftFrontDrive.setDirection(DcMotor.Direction.REVERSE);
@@ -468,12 +477,12 @@ public class BioBuzzAuto extends OpMode {
         launcher.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
         launcher.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, new PIDFCoefficients(40, 0, 0, 12.5));
 
-        // Servos start stopped. The right intake servo and windmill spin backward (they face the
-        // other way), same as in the TeleOp.
-        leftIntakeServo.setPower(0);
-        rightIntakeServo.setPower(0);
+        // Servos start stopped. The windmill spins backward (it faces the other way), same as in
+        // the TeleOp. (The corner-wheel servo lines are turned off for now.)
+        // CORNER-WHEELS: leftIntakeServo.setPower(0);
+        // CORNER-WHEELS: rightIntakeServo.setPower(0);
         windmillServo.setPower(0);
-        rightIntakeServo.setDirection(DcMotorSimple.Direction.REVERSE);
+        // CORNER-WHEELS: rightIntakeServo.setDirection(DcMotorSimple.Direction.REVERSE);
         windmillServo.setDirection(DcMotorSimple.Direction.REVERSE);
 
         // Limelight camera: same as the TeleOp. Look for "limelight", and if the Driver Station
@@ -607,8 +616,8 @@ public class BioBuzzAuto extends OpMode {
             intakePower = 0;
             launcher.setVelocity(0);
             windmillServo.setPower(0);
-            leftIntakeServo.setPower(0);
-            rightIntakeServo.setPower(0);
+            // CORNER-WHEELS: leftIntakeServo.setPower(0);
+            // CORNER-WHEELS: rightIntakeServo.setPower(0);
         }
 
         intake.setPower(intakePower);
@@ -713,21 +722,21 @@ public class BioBuzzAuto extends OpMode {
         return autoClock.seconds() > stopAtSeconds;
     }
 
-    // Turn on the intake motor and both intake servos at full speed.
+    // Turn on the intake motor at full speed. (Corner-wheel servos are turned off for now.)
     void turnIntakeOn() {
         intakeRunning = true;
         intakePower = 1;
-        leftIntakeServo.setPower(1);
-        rightIntakeServo.setPower(1);
+        // CORNER-WHEELS: leftIntakeServo.setPower(1);
+        // CORNER-WHEELS: rightIntakeServo.setPower(1);
     }
 
-    // Turn off the intake motor and both intake servos.
+    // Turn off the intake motor.
     // intakeRunning = false also tells the SHOOT step not to leave the intake on afterward.
     void turnIntakeOff() {
         intakeRunning = false;
         intakePower = 0;
-        leftIntakeServo.setPower(0);
-        rightIntakeServo.setPower(0);
+        // CORNER-WHEELS: leftIntakeServo.setPower(0);
+        // CORNER-WHEELS: rightIntakeServo.setPower(0);
     }
 
     // =============================================================================================

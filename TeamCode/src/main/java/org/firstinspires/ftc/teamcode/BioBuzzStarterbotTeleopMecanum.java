@@ -245,8 +245,17 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     private DcMotor rightBackDrive = null;
     private DcMotorEx launcher = null;     // "Ex" = a motor that can hold an exact speed
     private DcMotor intake = null;
-    private CRServo leftIntakeServo = null;   // "CR" = Continuous Rotation: spins like a wheel
-    private CRServo rightIntakeServo = null;
+    // CORNER-WHEELS: private CRServo leftIntakeServo = null;   // "CR" = Continuous Rotation: spins like a wheel
+    // CORNER-WHEELS: private CRServo rightIntakeServo = null;
+    // ---------------------------------------------------------------------------------------------
+    //  CORNER WHEELS REMOVED (12/30): we replaced the two front-corner intake wheels (the servos
+    //  "frontintakeleft" and "frontintakeright") with wedges, to test them.
+    //  Every line that used those servos is turned OFF with "// CORNER-WHEELS: " in front of it,
+    //  so the computer skips it. Nothing was deleted.
+    //  TO BRING THE WHEELS BACK: in Android Studio use Edit > Find > Replace, search for
+    //  "// CORNER-WHEELS: " (with the space at the end), leave "Replace" empty, and click Replace All.
+    //  Make sure both servos are back in the robot configuration on the Driver Station first.
+    // ---------------------------------------------------------------------------------------------
     private CRServo windmillServo = null;     // feeds game pieces into the launcher
     private IMU imu = null;                   // motion sensor inside the Control Hub
     private Limelight3A limelight = null;     // the camera
@@ -311,8 +320,8 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         intake = hardwareMap.get(DcMotor.class, "intake");
         launcher = hardwareMap.get(DcMotorEx.class, "shooter");
         windmillServo = hardwareMap.get(CRServo.class, "intakeshooter");
-        leftIntakeServo = hardwareMap.get(CRServo.class, "frontintakeleft");
-        rightIntakeServo = hardwareMap.get(CRServo.class, "frontintakeright");
+        // CORNER-WHEELS: leftIntakeServo = hardwareMap.get(CRServo.class, "frontintakeleft");
+        // CORNER-WHEELS: rightIntakeServo = hardwareMap.get(CRServo.class, "frontintakeright");
         leftFlowerArm = hardwareMap.get(Servo.class, "leftflowerarm");
         rightFlowerArm = hardwareMap.get(Servo.class, "rightflowerarm");
 
@@ -359,13 +368,13 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
 
         // ---- Servos ----
         // Start all the servos stopped.
-        leftIntakeServo.setPower(0);
-        rightIntakeServo.setPower(0);
+        // CORNER-WHEELS: leftIntakeServo.setPower(0);
+        // CORNER-WHEELS: rightIntakeServo.setPower(0);
         windmillServo.setPower(0);
 
-        // The two intake servos face each other, so one has to spin backward for both to pull
-        // game pieces IN. Same idea as the drive motors above.
-        rightIntakeServo.setDirection(DcMotorSimple.Direction.REVERSE);
+        // CORNER-WHEELS: // The two intake servos face each other, so one has to spin backward for both to pull
+        // CORNER-WHEELS: // game pieces IN. Same idea as the drive motors above.
+        // CORNER-WHEELS: rightIntakeServo.setDirection(DcMotorSimple.Direction.REVERSE);
         windmillServo.setDirection(DcMotorSimple.Direction.REVERSE);
 
         // ---- IMU (motion sensor) ----
@@ -461,7 +470,7 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
         setLauncherSpeed();
         fireIfReady();
 
-        // STEP 5: Send the final intake power to the intake motor and servos.
+        // STEP 5: Send the final intake power to the intake motor.
         runIntake();
 
         // STEP 6: Flower arm. D-pad UP raises it, D-pad DOWN lowers it,
@@ -823,7 +832,8 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     // =============================================================================================
 
     /*
-     * Sends intakePower to the intake motor and both intake servos.
+     * Sends intakePower to the intake motor. (The two corner-wheel servos are turned off for now,
+     * see "CORNER WHEELS REMOVED" near the top.)
      * Right trigger = in, left trigger = out. Pulling a trigger farther = faster.
      * Power has to stay between -1 and 1, so Range.clip() trims anything outside that range
      * (firing can add 0.5, which could push it above 1).
@@ -831,8 +841,8 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     void runIntake() {
         intakePower = Range.clip(intakePower, -1.0, 1.0);
         intake.setPower(intakePower);
-        leftIntakeServo.setPower(intakePower);
-        rightIntakeServo.setPower(intakePower);
+        // CORNER-WHEELS: leftIntakeServo.setPower(intakePower);
+        // CORNER-WHEELS: rightIntakeServo.setPower(intakePower);
     }
 
     // =============================================================================================
