@@ -94,8 +94,14 @@ public class BioBuzzAuto extends OpMode {
     //    - If blue's side looks EXACTLY THE SAME as red's side from the robot's point of view,
     //      set this to false. The robot will do the exact same moves on both sides.
     // Forward and backward drives are never flipped. Only turns and strafes.
-    final boolean PATHS_WRITTEN_FOR_RED = true;
-    final boolean FLIP_FOR_OTHER_ALLIANCE = true;
+    //
+    // CHECKED 12/30: the field is NOT a mirror image. The two GARDENs are in opposite corners,
+    // so blue's side is red's side turned halfway around. From each robot's own starting spot,
+    // both alliances see the same thing, so the robot does the EXACT SAME moves on both sides.
+    // (With flipping on, "StraightShoot + Collect + Shoot + Park" worked on blue but went the
+    // wrong way on red.)
+    final boolean PATHS_WRITTEN_FOR_RED = false;   // our newest routine was tested on BLUE
+    final boolean FLIP_FOR_OTHER_ALLIANCE = false; // same moves on both alliances
 
     // ---------- LAUNCHER ----------
     // Launcher speeds are in "ticks per second" (the motor's sensor counts 28 ticks per turn).
@@ -180,6 +186,9 @@ public class BioBuzzAuto extends OpMode {
      *                                    or the end of the routine)
      *   intakeOff()                      turn off the intake motor
      *   drive(distance, unit, pause)     forward (+) or backward (-), then pause this many seconds
+     *                                    (drives at DRIVE_SPEED, which is full speed)
+     *   drive(distance, unit, pause, speed)  same, but at the speed you give: 0.1 (slow) to 1 (full)
+     *                                    Example: drive(20, INCH, 0.3, 0.5) = 20 inches at half speed
      *   strafe(distance, unit, pause)    slide right (+) or left (-), then pause
      *   turn(degrees, speed, pause)      turn left (+) or right (-), then pause
      *   aimCorner(maxSeconds)            use the camera to aim for a CORNER shot (turns a little
@@ -208,7 +217,7 @@ public class BioBuzzAuto extends OpMode {
                 break;
 
             case "StraightShoot + Park":
-                steps.add(shootUntil(STRAIGHT_SPEED, 5));
+                //steps.add(shootUntil(STRAIGHT_SPEED, 5));
                 steps.add(drive(-100, INCH, 1));
                 steps.add(turn(150, 1, 1));
                 steps.add(drive(-60, INCH, 1));
@@ -216,24 +225,26 @@ public class BioBuzzAuto extends OpMode {
                 break;
 
             case "StraightShoot + Collect + Shoot + Park":
+                // Turns and strafes here are the moves that worked on BLUE (12/30). They used to
+                // be written the opposite way, and the old flip setting reversed them for blue.
+                // Now nothing is flipped, so both alliances do these exact moves.
                 steps.add(shootUntil(STRAIGHT_SPEED, 5));
-                steps.add(drive(-10, INCH, 0.3));
-                steps.add(strafe(-50, INCH, 0.3));
+                steps.add(turn(-150,1,0.3));
                 steps.add(intakeOn());
-                steps.add(drive(20, INCH, 0.6));
-                steps.add(drive(-5, INCH, 0.3));
-                steps.add(strafe(-10, INCH, 0.3));
-                steps.add(drive(10, INCH, 0.6));
-                steps.add(strafe(65, INCH, 0.3));
+                steps.add(drive(35,INCH,0.6,1));
+                steps.add(drive(20,INCH,0.6,0.3));
+                // steps.add(drive(-5,INCH,0.3));
+                // steps.add(drive(10,INCH,0.3,0.5));
+                steps.add(drive(-55,INCH,0.6));
                 steps.add(intakeOff());
-                steps.add(drive(10,INCH,0.3));
-                steps.add(drive(-115, INCH, 0.3));
-                steps.add(turn(300, 1, 0.3));
+                steps.add(turn(-150,1,0.3));
+                steps.add(drive(110, INCH, 0.3));
                 steps.add(aimStraight(1.5));
-                steps.add(shootUntil(STRAIGHT_SPEED, 27));   // until 27 s: AUTO ends at 30
+                steps.add(shootUntil(STRAIGHT_SPEED, 25));   // until 25 s: AUTO ends at 30
                 steps.add(undoAim());
-                steps.add(turn(75,1,0.3));
-                steps.add(drive(-65, INCH, 0.3));
+                steps.add(strafe(-55, INCH, 0.3));
+                steps.add(drive(-7, INCH, 0.3));
+                steps.add(strafe(5, INCH, 0.3));
                 break;
 
             case "CornerShoot":
@@ -342,10 +353,22 @@ public class BioBuzzAuto extends OpMode {
         return new Step(StepType.INTAKE_OFF, 0, 0, 0, "Intake off");
     }
 
+    // There are TWO drive() shortcuts with the same name. Java picks one by counting the numbers
+    // you give it. This is called "overloading".
+    //   drive(20, INCH, 0.3)       -> 3 values: the first one below, at DRIVE_SPEED (full speed)
+    //   drive(20, INCH, 0.3, 0.5)  -> 4 values: the second one, at the speed you give (0.5)
     Step drive(double distance, DistanceUnit unit, double pauseSeconds) {
+        // This one just calls the other drive() and fills in DRIVE_SPEED for the speed.
+        return drive(distance, unit, pauseSeconds, DRIVE_SPEED);
+    }
+
+    Step drive(double distance, DistanceUnit unit, double pauseSeconds, double speed) {
+        // Keep the speed between 0.1 and 1. A speed of 0 would mean the robot never gets there,
+        // and AUTO would sit on this step until time ran out.
+        speed = Range.clip(speed, 0.1, 1.0);
         // unit.toMm() converts to millimeters, whatever unit you gave (inches or mm).
-        return new Step(StepType.DRIVE, unit.toMm(distance), DRIVE_SPEED, pauseSeconds,
-                "Drive " + distance + " " + unit);
+        return new Step(StepType.DRIVE, unit.toMm(distance), speed, pauseSeconds,
+                "Drive " + distance + " " + unit + " at speed " + speed);
     }
 
     Step strafe(double distance, DistanceUnit unit, double pauseSeconds) {

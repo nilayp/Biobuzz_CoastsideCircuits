@@ -184,7 +184,7 @@ public class BioBuzzStarterbotTeleopMecanum extends OpMode {
     // Watch both servos. If they buzz or strain (pushing against the frame, the floor, or each
     // other), nudge back the other way or press STOP, or the servo gears can strip.
     final double FLOWER_ARM_UP_POSITION = 0.16;     // arm raised, out of the way (start of match)
-    final double FLOWER_ARM_DOWN_POSITION = 0.98;   // arm lowered into the FLOWER
+    final double FLOWER_ARM_DOWN_POSITION = 0.74;   // arm lowered into the FLOWER
 
     // How far ONE tap of D-pad LEFT or RIGHT moves the arm (for finding the numbers above).
     final double FLOWER_ARM_NUDGE = 0.02;
